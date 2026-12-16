@@ -41,8 +41,12 @@ build do
   # that's a no-op (--needed) if ridk already did its job.
   command "#{msys_dir}/usr/bin/bash.exe -lc 'pacman --noconfirm -S --needed mingw-w64-ucrt-x86_64-toolchain'", env: env
 
-  # TEMPORARY diagnostic: force this to fail so Omnibus prints the full
-  # output, to see directly whether gcc.exe actually landed in ucrt64/bin.
-  # Remove before merging.
-  command "#{msys_dir}/usr/bin/bash.exe -lc 'ls -la /ucrt64/bin/gcc.exe /ucrt64/bin/*gcc* 2>&1; /ucrt64/bin/gcc.exe --version 2>&1; pacman -Q mingw-w64-ucrt-x86_64-gcc 2>&1; exit 1'", env: env
+  # TEMPORARY diagnostic: gcc.exe is confirmed installed and runnable on its
+  # own, but mkmf's compile+link probe still fails with "the compiler failed
+  # to generate an executable file." Run the same kind of probe mkmf does
+  # (compile+link a trivial program using __builtin_clz, with the same
+  # CFLAGS/LDFLAGS metasploit-framework.rb's bundle_env sets) and force this
+  # to fail so Omnibus prints the full compiler/linker output. Remove before
+  # merging.
+  command "#{msys_dir}/usr/bin/bash.exe -lc 'printf \"int main(void) { return __builtin_clz(2); }\\n\" > /tmp/probe.c && cat /tmp/probe.c && gcc -IC:/metasploit-framework/embedded/include -m64 -O3 -march=x86-64 -LC:/metasploit-framework/embedded/lib -m64 -fno-lto -o /tmp/probe.exe /tmp/probe.c; echo COMPILE_EXIT=$?; /tmp/probe.exe; echo RUN_EXIT=$?; exit 1'", env: env
 end
