@@ -177,14 +177,34 @@ build do
     end
   end
   if windows?
-    # bigdecimal/json's native extension builds fail on Windows with mkmf's
-    # generic "the compiler failed to generate an executable file" error,
-    # even though serializing gem installation (--jobs=1) doesn't change the
-    # outcome - ruling out a concurrent-build race. The real mkmf.log that
-    # extconf.rb writes to disk is never surfaced by bundler's own error
-    # output, so run bundle install ourselves and dump every mkmf.log found
-    # under the extensions dir on failure before re-raising. Remove once the
-    # real cause is found and fixed.
+    # bigdecimal/json/libyajl2's native extension builds fail on Windows with
+    # mkmf's generic "the compiler failed to generate an executable file"
+    # error, at mkmf's own CFLAGS-acceptance probes (try_cflags/append_cflags,
+    # e.g. checking whether -std=c99 is accepted). Those probes run through a
+    # different xsystem code path than plain compiles: :werror => true routes
+    # through IO.popen and fails the check if the compiler emits ANY output
+    # (warnings included), not just on a nonzero exit. mkmf.log never shows
+    # what that output actually was. Patch IO.popen globally (via RUBYOPT, so
+    # it applies to every extconf.rb subprocess bundler spawns) to print the
+    # real captured compiler output, so we can finally see the actual
+    # warning/error instead of mkmf's generic wrapper message.
+    io_popen_patch = "#{install_dir}/embedded/_mkmf_io_popen_patch.rb"
+    block "Write IO.popen diagnostic patch" do
+      File.write(io_popen_patch, <<~RUBY)
+        class IO
+          class << self
+            alias_method :_orig_popen, :popen
+            def popen(*args, **kwargs, &block)
+              result = _orig_popen(*args, **kwargs, &block)
+              warn "[mkmf_io_popen_patch] args=\#{args.inspect} result=\#{result.inspect} status=\#{$?.inspect}"
+              result
+            end
+          end
+        end
+      RUBY
+    end
+    bundle_env['RUBYOPT'] = "-r#{io_popen_patch}"
+
     block "bundle install (dump mkmf.log on native extension failure)" do
       cmd = shellout("#{embedded_bin('bundle')} install --jobs=4 --verbose", env: bundle_env, timeout: 3600, log_level: :info, live_stream: $stdout)
       if cmd.error?
