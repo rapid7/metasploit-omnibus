@@ -176,15 +176,28 @@ build do
       bundle_env[path_key] = "#{msys64_dir}/ucrt64/bin#{File::PATH_SEPARATOR}#{msys64_dir}/usr/bin#{File::PATH_SEPARATOR}#{bundle_env[path_key]}"
     end
   end
-  # bigdecimal/json's native extension builds fail intermittently on Windows
-  # when bundler installs gems in parallel (mkmf's own compiler sanity check
-  # fails with "the compiler failed to generate an executable file", even
-  # though the identical compile+link succeeds standalone outside bundler) -
-  # consistent with concurrent native-extension builds racing against
-  # Windows Defender's real-time scan of freshly written conftest.exe files.
-  # Serialize gem installation on Windows to avoid the race.
-  bundle_jobs = windows? ? 1 : 4
-  bundle "install --jobs=#{bundle_jobs} --verbose", env: bundle_env
+  if windows?
+    # bigdecimal/json's native extension builds fail on Windows with mkmf's
+    # generic "the compiler failed to generate an executable file" error,
+    # even though serializing gem installation (--jobs=1) doesn't change the
+    # outcome - ruling out a concurrent-build race. The real mkmf.log that
+    # extconf.rb writes to disk is never surfaced by bundler's own error
+    # output, so run bundle install ourselves and dump every mkmf.log found
+    # under the extensions dir on failure before re-raising. Remove once the
+    # real cause is found and fixed.
+    block "bundle install (dump mkmf.log on native extension failure)" do
+      cmd = shellout("#{embedded_bin('bundle')} install --jobs=4 --verbose", env: bundle_env, timeout: 3600)
+      if cmd.error?
+        Dir.glob("#{install_dir}/embedded/lib/ruby/gems/*/extensions/**/mkmf.log").each do |log_path|
+          puts "==== #{log_path} ===="
+          puts File.read(log_path)
+        end
+        raise "bundle install failed (exitstatus=#{cmd.exitstatus}); see mkmf.log dump above"
+      end
+    end
+  else
+    bundle "install --jobs=4 --verbose", env: bundle_env
+  end
 
   if windows?
     # Copy required runtime DLLs from MSYS2 ucrt64 to embedded/bin.
