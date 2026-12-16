@@ -27,6 +27,11 @@ build do
 
   embedded_dir = "#{install_dir}/embedded"
 
+  # Force a full pacman database refresh (rather than the conditional refresh
+  # ridk performs internally) to avoid resolving mingw-w64 toolchain packages
+  # against a stale database that references files no longer on the mirrors.
+  command "#{embedded_dir}/msys64/usr/bin/bash.exe -lc 'pacman --noconfirm -Syyuu'", env: env
+
   # Ruby Installer for windows:
   # 1 - MSYS2 base installation
   # 2 - MSYS2 system update (optional)
