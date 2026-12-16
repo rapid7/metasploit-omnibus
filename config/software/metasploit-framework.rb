@@ -176,6 +176,30 @@ build do
     bundle_env.keys.select { |k| k =~ /\Apath\Z/i }.each do |path_key|
       bundle_env[path_key] = "#{msys64_dir}/ucrt64/bin#{File::PATH_SEPARATOR}#{msys64_dir}/usr/bin#{File::PATH_SEPARATOR}#{bundle_env[path_key]}"
     end
+
+    # TEMPORARY diagnostic: a plain gcc compile+link with the same
+    # CFLAGS/LDFLAGS works fine standalone, so mkmf's own try_do must differ
+    # somehow (likely linking against ruby's own import library too). Run
+    # mkmf's actual try_do via the embedded ruby and dump mkmf.log. Remove
+    # before merging.
+    diag_dir = "#{install_dir}/embedded"
+    diag_script = "#{diag_dir}/_mkmf_diag.rb"
+    block "Write mkmf diagnostic script" do
+      File.write(diag_script, <<~RUBY)
+        require 'mkmf'
+        puts "CC=\#{RbConfig::CONFIG['CC']}"
+        puts "LIBRUBYARG=\#{RbConfig::CONFIG['LIBRUBYARG']}"
+        puts "LDSHARED=\#{RbConfig::CONFIG['LDSHARED']}"
+        puts "DLDFLAGS=\#{RbConfig::CONFIG['DLDFLAGS']}"
+        puts "LIBPATHFLAG=\#{RbConfig::CONFIG['LIBPATHFLAG']}"
+        result = try_do("int main(void) { return __builtin_clz(2); }", "")
+        puts "TRY_DO_RESULT=\#{result}"
+        puts "---- mkmf.log ----"
+        puts File.read("mkmf.log") if File.exist?("mkmf.log")
+        exit 1
+      RUBY
+    end
+    command "\"#{install_dir}/embedded/bin/ruby.exe\" \"#{diag_script}\"", env: bundle_env, cwd: diag_dir
   end
   bundle "install --jobs=4 --verbose", env: bundle_env
 
