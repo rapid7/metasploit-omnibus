@@ -164,6 +164,29 @@ build do
   # native extension compilation (Error 71: EEXIST).
   bundle_env['MAKE'] = mac_os_x? ? 'make' : 'make -j4'
   bundle_env['BUNDLE_FORCE_RUBY_PLATFORM'] = 'true'
+  if windows?
+    # Gemfile.lock pins bigdecimal/json versions newer than the ones bundled
+    # with this Ruby, so bundler actually compiles their native extensions
+    # here - the first point in the build that needs a working compiler via
+    # the embedded Ruby. mkmf only finds gcc/make if msys64's bin dirs are on
+    # PATH, which normally requires `ridk enable` in the *same* process; we
+    # never call that, so add them to this command's PATH directly instead.
+    msys64_dir = "#{install_dir}/embedded/msys64"
+    bundle_env.keys.select { |k| k =~ /\Apath\Z/i }.each do |path_key|
+      bundle_env[path_key] = "#{msys64_dir}/ucrt64/bin#{File::PATH_SEPARATOR}#{msys64_dir}/usr/bin#{File::PATH_SEPARATOR}#{bundle_env[path_key]}"
+    end
+  end
+  # Across several Windows CI runs, bigdecimal (both the Ruby-bundled 4.0.1
+  # and Gemfile.lock's pinned 4.1.1), json, byebug, and libyajl2 have each
+  # independently been the first native extension to fail - including with
+  # gem installation fully serialized (--jobs=1), ruling out a build race
+  # between gems. That points at mkmf's own compiler sanity check
+  # (have_devel?, a plain compile+link with no special flags) intermittently
+  # failing in a fresh ruby.exe subprocess, not a deterministic bug in any
+  # one gem's extconf.rb. Rely on Omnibus's own build_retries (see
+  # omnibus.rb) to retry the whole bundle install on failure instead of
+  # continuing to chase an exact cause for what looks like CI-environment
+  # flakiness (e.g. antivirus scanning interfering with conftest.exe).
   bundle "install --jobs=4 --verbose", env: bundle_env
 
   if windows?
