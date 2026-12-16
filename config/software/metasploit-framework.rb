@@ -186,13 +186,17 @@ build do
     # under the extensions dir on failure before re-raising. Remove once the
     # real cause is found and fixed.
     block "bundle install (dump mkmf.log on native extension failure)" do
-      cmd = shellout("#{embedded_bin('bundle')} install --jobs=4 --verbose", env: bundle_env, timeout: 3600)
+      cmd = shellout("#{embedded_bin('bundle')} install --jobs=4 --verbose", env: bundle_env, timeout: 3600, log_level: :info, live_stream: $stdout)
       if cmd.error?
+        puts "==== bundle install stdout ===="
+        puts cmd.stdout
+        puts "==== bundle install stderr ===="
+        puts cmd.stderr
         Dir.glob("#{install_dir}/embedded/lib/ruby/gems/*/extensions/**/mkmf.log").each do |log_path|
           puts "==== #{log_path} ===="
           puts File.read(log_path)
         end
-        raise "bundle install failed (exitstatus=#{cmd.exitstatus}); see mkmf.log dump above"
+        raise "bundle install failed (exitstatus=#{cmd.exitstatus}); see dump above"
       end
     end
   else
