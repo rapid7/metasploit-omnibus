@@ -175,6 +175,43 @@ build do
     bundle_env.keys.select { |k| k =~ /\Apath\Z/i }.each do |path_key|
       bundle_env[path_key] = "#{msys64_dir}/ucrt64/bin#{File::PATH_SEPARATOR}#{msys64_dir}/usr/bin#{File::PATH_SEPARATOR}#{bundle_env[path_key]}"
     end
+
+    # TEMPORARY diagnostic: bundle install still fails compiling bigdecimal/json
+    # with "the compiler failed to generate an executable file", even though
+    # the identical compile+link succeeds standalone. Call the exact same
+    # public mkmf API bigdecimal's extconf.rb uses (have_builtin_func), and
+    # wrap xsystem to print the real command, $?.exitstatus, and captured
+    # output directly - mkmf.log's own "Error:" capture has been showing
+    # "(nothing)", which isn't enough to diagnose. Remove before merging.
+    diag_dir = "#{install_dir}/embedded"
+    diag_script = "#{diag_dir}/_mkmf_diag.rb"
+    block "Write mkmf diagnostic script" do
+      File.write(diag_script, <<~RUBY)
+        require 'mkmf'
+        puts "CC=\#{RbConfig::CONFIG['CC']}"
+        puts "LDSHARED=\#{RbConfig::CONFIG['LDSHARED']}"
+        puts "TRY_LINK=\#{RbConfig::CONFIG['TRY_LINK']}"
+        puts "LIBRUBYARG=\#{RbConfig::CONFIG['LIBRUBYARG']}"
+
+        module MkmfDiag
+          def xsystem(*args, **kwargs, &blk)
+            puts "---- xsystem command ----"
+            puts args.inspect
+            result = super
+            puts "xsystem result=\#{result.inspect} $?=\#{$?.inspect}"
+            result
+          end
+        end
+        MakeMakefile.prepend(MkmfDiag)
+
+        result = have_builtin_func('__builtin_clz')
+        puts "HAVE_BUILTIN_FUNC_RESULT=\#{result}"
+        puts "---- mkmf.log ----"
+        puts File.read("mkmf.log") if File.exist?("mkmf.log")
+        exit 1
+      RUBY
+    end
+    command "\"#{install_dir}/embedded/bin/ruby.exe\" \"#{diag_script}\"", env: bundle_env, cwd: diag_dir
   end
   bundle "install --jobs=4 --verbose", env: bundle_env
 
