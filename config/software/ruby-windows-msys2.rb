@@ -73,8 +73,8 @@ build do
   sync "#{project_dir}/", "#{msys_dir}"
 
   command "#{msys_dir}/msys2_shell.cmd -c", env: env
-  command "#{msys_dir}/usr/bin/bash.exe -lc 'pacman --noconfirm -Syuu'", env: env
-  command "#{msys_dir}/usr/bin/bash.exe -lc 'pacman --noconfirm -Syuu'", env: env
-  command "#{msys_dir}/usr/bin/bash.exe -lc 'pacman --noconfirm -Syuu'", env: env
-  command "#{msys_dir}/usr/bin/bash.exe -lc 'pacman --noconfirm -Syuu'", env: env
+  command "#{msys_dir}/usr/bin/bash.exe -lc 'pacman --noconfirm -Syyuu'", env: env
+  command "#{msys_dir}/usr/bin/bash.exe -lc 'pacman --noconfirm -Syyuu'", env: env
+  command "#{msys_dir}/usr/bin/bash.exe -lc 'pacman --noconfirm -Syyuu'", env: env
+  command "#{msys_dir}/usr/bin/bash.exe -lc 'pacman --noconfirm -Syyuu'", env: env
 end
