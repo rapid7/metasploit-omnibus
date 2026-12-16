@@ -15,7 +15,7 @@
 #
 
 name "ruby-windows-msys2"
-default_version "20250221"
+default_version "20261120"
 
 license "BSD-3-Clause"
 license_file "https://raw.githubusercontent.com/Alexpux/MSYS2-packages/master/LICENSE"
@@ -63,6 +63,12 @@ else
            sha256: "cf7bd3ecb4f79eaa58ac794dba3cca15581465b9d92cec59ae4bd99fde74c8a0"
     relative_path "msys64"
   end
+  version "20261120" do
+    # file has to be decompressed from local cache using xz before build executes
+    source url: "https://repo.msys2.org/distrib/x86_64/msys2-base-x86_64-#{version}.tar",
+           sha256: "6351552f5b4edb7ff1f764da5155ee70650c425ebe0e28583fae3b0f2bd9f589"
+    relative_path "msys64"
+  end
 end
 
 build do
@@ -73,6 +79,13 @@ build do
   sync "#{project_dir}/", "#{msys_dir}"
 
   command "#{msys_dir}/msys2_shell.cmd -c", env: env
+  # This base release's keyring was never initialized ("Public keyring not
+  # found; have you run 'pacman-key --init'?"), so pacman can't verify any
+  # package signature, including msys2-keyring's own. Initialize and
+  # populate it before syncing anything.
+  command "#{msys_dir}/usr/bin/bash.exe -lc 'pacman-key --init'", env: env
+  command "#{msys_dir}/usr/bin/bash.exe -lc 'pacman-key --populate msys2'", env: env
+  command "#{msys_dir}/usr/bin/bash.exe -lc 'pacman --noconfirm -Sy msys2-keyring'", env: env
   command "#{msys_dir}/usr/bin/bash.exe -lc 'pacman --noconfirm -Syuu'", env: env
   command "#{msys_dir}/usr/bin/bash.exe -lc 'pacman --noconfirm -Syuu'", env: env
   command "#{msys_dir}/usr/bin/bash.exe -lc 'pacman --noconfirm -Syuu'", env: env
