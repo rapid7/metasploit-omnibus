@@ -40,4 +40,9 @@ build do
   # toolchain explicitly too, since this Ruby build is x64-mingw-ucrt and
   # that's a no-op (--needed) if ridk already did its job.
   command "#{msys_dir}/usr/bin/bash.exe -lc 'pacman --noconfirm -S --needed mingw-w64-ucrt-x86_64-toolchain'", env: env
+
+  # TEMPORARY diagnostic: force this to fail so Omnibus prints the full
+  # output, to see directly whether gcc.exe actually landed in ucrt64/bin.
+  # Remove before merging.
+  command "#{msys_dir}/usr/bin/bash.exe -lc 'ls -la /ucrt64/bin/gcc.exe /ucrt64/bin/*gcc* 2>&1; /ucrt64/bin/gcc.exe --version 2>&1; pacman -Q mingw-w64-ucrt-x86_64-gcc 2>&1; exit 1'", env: env
 end
