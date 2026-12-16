@@ -35,7 +35,7 @@ jobs:
     timeout-minutes: 600
 
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
         os:
           - ubuntu-latest
@@ -145,7 +145,7 @@ jobs:
     timeout-minutes: 180
 
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
         os:
           - ubuntu-latest
@@ -365,10 +365,10 @@ jobs:
     timeout-minutes: 180
 
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
         os:
-          - macos-14
+          - macos-15
         ruby:
           - 3.2.5
 
@@ -455,7 +455,7 @@ jobs:
     timeout-minutes: 180
 
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
         os:
           - windows-2022
@@ -566,7 +566,7 @@ jobs:
     timeout-minutes: 180
 
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
         os:
           - windows-2022
