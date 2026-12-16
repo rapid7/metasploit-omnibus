@@ -190,7 +190,6 @@ build do
         require 'mkmf'
         puts "CC=\#{RbConfig::CONFIG['CC']}"
         puts "LDSHARED=\#{RbConfig::CONFIG['LDSHARED']}"
-        puts "TRY_LINK=\#{RbConfig::CONFIG['TRY_LINK']}"
         puts "LIBRUBYARG=\#{RbConfig::CONFIG['LIBRUBYARG']}"
 
         module MkmfDiag
@@ -204,8 +203,8 @@ build do
         end
         MakeMakefile.prepend(MkmfDiag)
 
-        result = have_builtin_func('__builtin_clz')
-        puts "HAVE_BUILTIN_FUNC_RESULT=\#{result}"
+        result = have_func('__builtin_clz')
+        puts "HAVE_FUNC_RESULT=\#{result}"
         puts "---- mkmf.log ----"
         puts File.read("mkmf.log") if File.exist?("mkmf.log")
         exit 1
