@@ -176,34 +176,18 @@ build do
       bundle_env[path_key] = "#{msys64_dir}/ucrt64/bin#{File::PATH_SEPARATOR}#{msys64_dir}/usr/bin#{File::PATH_SEPARATOR}#{bundle_env[path_key]}"
     end
   end
-  if windows?
-    # byebug actually gets past extconf.rb (Makefile created successfully)
-    # and fails for real during `make`, compiling breakpoint.c/byebug.c/
-    # context.c - a genuine compiler error, not an mkmf probe artifact like
-    # bigdecimal/json/libyajl2's CFLAGS-acceptance check failures. The real
-    # gcc error text never reaches bundler's own trimmed console output
-    # under --jobs=4's interleaved parallel make output. Serialize to
-    # --jobs=1 for clean, non-interleaved output, and dump the full
-    # gem_make.out transcript (not just mkmf.log) for every failed
-    # extension on failure, so we can finally see the actual compiler
-    # error. Remove once the real cause is found and fixed.
-    block "bundle install (dump gem_make.out on native extension failure)" do
-      cmd = shellout("#{embedded_bin('bundle')} install --jobs=1 --verbose", env: bundle_env, timeout: 3600, log_level: :info, live_stream: $stdout)
-      if cmd.error?
-        puts "==== bundle install stdout ===="
-        puts cmd.stdout
-        puts "==== bundle install stderr ===="
-        puts cmd.stderr
-        Dir.glob("#{install_dir}/embedded/lib/ruby/gems/*/extensions/**/gem_make.out").each do |log_path|
-          puts "==== #{log_path} ===="
-          puts File.read(log_path)
-        end
-        raise "bundle install failed (exitstatus=#{cmd.exitstatus}); see dump above"
-      end
-    end
-  else
-    bundle "install --jobs=4 --verbose", env: bundle_env
-  end
+  # Across several Windows CI runs, bigdecimal (both the Ruby-bundled 4.0.1
+  # and Gemfile.lock's pinned 4.1.1), json, byebug, and libyajl2 have each
+  # independently been the first native extension to fail - including with
+  # gem installation fully serialized (--jobs=1), ruling out a build race
+  # between gems. That points at mkmf's own compiler sanity check
+  # (have_devel?, a plain compile+link with no special flags) intermittently
+  # failing in a fresh ruby.exe subprocess, not a deterministic bug in any
+  # one gem's extconf.rb. Rely on Omnibus's own build_retries (see
+  # omnibus.rb) to retry the whole bundle install on failure instead of
+  # continuing to chase an exact cause for what looks like CI-environment
+  # flakiness (e.g. antivirus scanning interfering with conftest.exe).
+  bundle "install --jobs=4 --verbose", env: bundle_env
 
   if windows?
     # Copy required runtime DLLs from MSYS2 ucrt64 to embedded/bin.
