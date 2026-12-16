@@ -177,42 +177,24 @@ build do
     end
   end
   if windows?
-    # bigdecimal/json/libyajl2's native extension builds fail on Windows with
-    # mkmf's generic "the compiler failed to generate an executable file"
-    # error, at mkmf's own CFLAGS-acceptance probes (try_cflags/append_cflags,
-    # e.g. checking whether -std=c99 is accepted). Those probes run through a
-    # different xsystem code path than plain compiles: :werror => true routes
-    # through IO.popen and fails the check if the compiler emits ANY output
-    # (warnings included), not just on a nonzero exit. mkmf.log never shows
-    # what that output actually was. Patch IO.popen globally (via RUBYOPT, so
-    # it applies to every extconf.rb subprocess bundler spawns) to print the
-    # real captured compiler output, so we can finally see the actual
-    # warning/error instead of mkmf's generic wrapper message.
-    io_popen_patch = "#{install_dir}/embedded/_mkmf_io_popen_patch.rb"
-    block "Write IO.popen diagnostic patch" do
-      File.write(io_popen_patch, <<~RUBY)
-        class IO
-          class << self
-            alias_method :_orig_popen, :popen
-            def popen(*args, **kwargs, &block)
-              result = _orig_popen(*args, **kwargs, &block)
-              warn "[mkmf_io_popen_patch] args=\#{args.inspect} result=\#{result.inspect} status=\#{$?.inspect}"
-              result
-            end
-          end
-        end
-      RUBY
-    end
-    bundle_env['RUBYOPT'] = "-r#{io_popen_patch}"
-
-    block "bundle install (dump mkmf.log on native extension failure)" do
-      cmd = shellout("#{embedded_bin('bundle')} install --jobs=4 --verbose", env: bundle_env, timeout: 3600, log_level: :info, live_stream: $stdout)
+    # byebug actually gets past extconf.rb (Makefile created successfully)
+    # and fails for real during `make`, compiling breakpoint.c/byebug.c/
+    # context.c - a genuine compiler error, not an mkmf probe artifact like
+    # bigdecimal/json/libyajl2's CFLAGS-acceptance check failures. The real
+    # gcc error text never reaches bundler's own trimmed console output
+    # under --jobs=4's interleaved parallel make output. Serialize to
+    # --jobs=1 for clean, non-interleaved output, and dump the full
+    # gem_make.out transcript (not just mkmf.log) for every failed
+    # extension on failure, so we can finally see the actual compiler
+    # error. Remove once the real cause is found and fixed.
+    block "bundle install (dump gem_make.out on native extension failure)" do
+      cmd = shellout("#{embedded_bin('bundle')} install --jobs=1 --verbose", env: bundle_env, timeout: 3600, log_level: :info, live_stream: $stdout)
       if cmd.error?
         puts "==== bundle install stdout ===="
         puts cmd.stdout
         puts "==== bundle install stderr ===="
         puts cmd.stderr
-        Dir.glob("#{install_dir}/embedded/lib/ruby/gems/*/extensions/**/mkmf.log").each do |log_path|
+        Dir.glob("#{install_dir}/embedded/lib/ruby/gems/*/extensions/**/gem_make.out").each do |log_path|
           puts "==== #{log_path} ===="
           puts File.read(log_path)
         end
