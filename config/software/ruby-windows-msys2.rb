@@ -79,6 +79,10 @@ build do
   sync "#{project_dir}/", "#{msys_dir}"
 
   command "#{msys_dir}/msys2_shell.cmd -c", env: env
+  # Refresh the keyring first in case packages are signed with a key newer
+  # than the one bundled in this msys2 base release.
+  # https://www.msys2.org/docs/updating/
+  command "#{msys_dir}/usr/bin/bash.exe -lc 'pacman --noconfirm -Sy msys2-keyring'", env: env
   command "#{msys_dir}/usr/bin/bash.exe -lc 'pacman --noconfirm -Syuu'", env: env
   command "#{msys_dir}/usr/bin/bash.exe -lc 'pacman --noconfirm -Syuu'", env: env
   command "#{msys_dir}/usr/bin/bash.exe -lc 'pacman --noconfirm -Syuu'", env: env
