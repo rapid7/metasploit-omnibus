@@ -35,6 +35,16 @@ build do
 
   env["INSTALL"] = "/opt/freeware/bin/install" if aix?
 
+  if mac_os_x? && arm?
+    # Xcode 16's assembler rejects some of sysv.S's .cfi_* directives
+    # ("invalid CFI advance_loc expression"), even though it accepts the
+    # simpler ones configure's own cfi-support probe checks for. Force
+    # that probe's cached result to "no" so libffi's ffi_cfi.h no-ops all
+    # cfi_* macros instead of emitting the directives the new assembler
+    # can't handle.
+    env["gcc_cv_as_cfi_pseudo_op"] = "no"
+  end
+
   # disable option checking as disable-docs is 3.3+ only
   configure_command = ["--disable-option-checking",
                        "--disable-docs",

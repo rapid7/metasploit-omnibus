@@ -26,10 +26,18 @@ build do
   env = with_standard_compiler_flags(with_embedded_path)
 
   embedded_dir = "#{install_dir}/embedded"
+  msys_dir = "#{embedded_dir}/msys64"
 
   # Ruby Installer for windows:
   # 1 - MSYS2 base installation
   # 2 - MSYS2 system update (optional)
   # 3 - MSYS2 and MINGW development toolchain
   command "#{embedded_dir}/bin/ridk.cmd install 2 3", env: env, cwd: embedded_dir
+
+  # ridk.cmd above reported success without actually installing the
+  # toolchain (gem native extension builds later failed with "The
+  # compiler failed to generate an executable file"). Install the UCRT64
+  # toolchain explicitly too, since this Ruby build is x64-mingw-ucrt and
+  # that's a no-op (--needed) if ridk already did its job.
+  command "#{msys_dir}/usr/bin/bash.exe -lc 'pacman --noconfirm -S --needed mingw-w64-ucrt-x86_64-toolchain'", env: env
 end
