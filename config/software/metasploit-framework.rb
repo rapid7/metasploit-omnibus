@@ -164,6 +164,18 @@ build do
   # native extension compilation (Error 71: EEXIST).
   bundle_env['MAKE'] = mac_os_x? ? 'make' : 'make -j4'
   bundle_env['BUNDLE_FORCE_RUBY_PLATFORM'] = 'true'
+  if windows?
+    # Gemfile.lock pins bigdecimal/json versions newer than the ones bundled
+    # with this Ruby, so bundler actually compiles their native extensions
+    # here - the first point in the build that needs a working compiler via
+    # the embedded Ruby. mkmf only finds gcc/make if msys64's bin dirs are on
+    # PATH, which normally requires `ridk enable` in the *same* process; we
+    # never call that, so add them to this command's PATH directly instead.
+    msys64_dir = "#{install_dir}/embedded/msys64"
+    bundle_env.keys.select { |k| k =~ /\Apath\Z/i }.each do |path_key|
+      bundle_env[path_key] = "#{msys64_dir}/ucrt64/bin#{File::PATH_SEPARATOR}#{msys64_dir}/usr/bin#{File::PATH_SEPARATOR}#{bundle_env[path_key]}"
+    end
+  end
   bundle "install --jobs=4 --verbose", env: bundle_env
 
   if windows?
