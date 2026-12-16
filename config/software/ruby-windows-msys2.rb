@@ -79,9 +79,12 @@ build do
   sync "#{project_dir}/", "#{msys_dir}"
 
   command "#{msys_dir}/msys2_shell.cmd -c", env: env
-  # Refresh the keyring first in case packages are signed with a key newer
-  # than the one bundled in this msys2 base release.
-  # https://www.msys2.org/docs/updating/
+  # This base release's keyring was never initialized ("Public keyring not
+  # found; have you run 'pacman-key --init'?"), so pacman can't verify any
+  # package signature, including msys2-keyring's own. Initialize and
+  # populate it before syncing anything.
+  command "#{msys_dir}/usr/bin/bash.exe -lc 'pacman-key --init'", env: env
+  command "#{msys_dir}/usr/bin/bash.exe -lc 'pacman-key --populate msys2'", env: env
   command "#{msys_dir}/usr/bin/bash.exe -lc 'pacman --noconfirm -Sy msys2-keyring'", env: env
   command "#{msys_dir}/usr/bin/bash.exe -lc 'pacman --noconfirm -Syuu'", env: env
   command "#{msys_dir}/usr/bin/bash.exe -lc 'pacman --noconfirm -Syuu'", env: env

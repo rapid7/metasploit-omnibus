@@ -15,8 +15,15 @@
 #
 
 name "zlib"
-default_version "1.2.11"
+default_version "1.3.1"
 
+version "1.3.1" do
+  # zlib 1.2.11's zutil.h redefines fdopen to NULL under TARGET_OS_MAC,
+  # which collides with newer macOS SDKs' own fdopen declaration and fails
+  # to compile under Xcode 16+. 1.3.1 removes that code path.
+  source url: "https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz",
+         sha256: "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23"
+end
 version "1.2.11" do
   source md5: "1c9f62f0778697a09d36121ead88e08e"
 end
