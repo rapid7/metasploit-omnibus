@@ -234,8 +234,16 @@ build do
           f.write(<<~RUBY)
 
             # #{patch_marker}
-            $CFLAGS = "\#{$CFLAGS} -save-temps=obj"
-            $CXXFLAGS = "\#{$CXXFLAGS} -save-temps=obj"
+            # -v: the real compile+link silently fails with zero
+            # diagnostic output even now that the raw CreateProcessW
+            # wrapper reliably succeeds for gcc itself - meaning gcc's
+            # *own* sub-process chain (cc1 -> as -> collect2/ld) is what's
+            # failing, not our ability to spawn gcc in the first place.
+            # -v makes gcc print each of those sub-commands (and their
+            # own exit status) to stderr before running them, to show
+            # exactly which stage in that chain goes silent.
+            $CFLAGS = "\#{$CFLAGS} -save-temps=obj -v"
+            $CXXFLAGS = "\#{$CXXFLAGS} -save-temps=obj -v"
             $LDFLAGS = $LDFLAGS.gsub(/-pipe\\b/, "").strip
 
             # The exact same compile+link command, with the exact same gcc,
