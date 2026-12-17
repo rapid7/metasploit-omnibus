@@ -437,13 +437,27 @@ build do
                 err = Fiddle.win32_last_error
                 raise "UpdateProcThreadAttribute failed, GetLastError=\#{err}" if ok == 0
 
-                attr_list
+                # Per Microsoft's docs, the lpValue buffer passed to
+                # UpdateProcThreadAttribute "must persist until the
+                # attribute is destroyed using the
+                # DeleteProcThreadAttributeList function" - the attribute
+                # list stores a *pointer* into handle_array, not a copy of
+                # its contents, and Windows only reads through that
+                # pointer later, at CreateProcess time. handle_array was a
+                # local here, with nothing keeping it reachable once this
+                # method returned - free to be garbage collected (and its
+                # native backing memory freed via Fiddle::RUBY_FREE) by
+                # any of the several allocations run() goes on to make,
+                # well before CreateProcessW actually dereferences it.
+                # Return it too, so run() can keep it alive for as long as
+                # attr_list itself needs to stay valid.
+                [attr_list, handle_array]
               end
 
               def self.run(command_line, out_path)
                 out_handle = inheritable_file_handle(out_path)
                 stdin_handle = inheritable_null_read_handle
-                attr_list = restricted_handle_list([stdin_handle, out_handle])
+                attr_list, handle_array = restricted_handle_list([stdin_handle, out_handle])
 
                 si = STARTUPINFOEXW.malloc(Fiddle::RUBY_FREE)
                 si.cb = STARTUPINFOEXW.size
