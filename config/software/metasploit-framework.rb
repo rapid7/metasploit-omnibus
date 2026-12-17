@@ -485,7 +485,20 @@ build do
                 # to work around this.
                 ok = CreateProcessW(nil, cmd_buf, nil, nil, 1, EXTENDED_STARTUPINFO_PRESENT, nil, nil, si, pi)
                 err = Fiddle.win32_last_error
-                raise "CreateProcessW failed, GetLastError=\#{err}" if ok == 0
+                if ok == 0
+                  # TEMPORARY diagnostic: dump every handle value involved,
+                  # read back directly from the structures CreateProcessW
+                  # itself just saw, to tell apart "the handles are wrong"
+                  # from "the handles are fine but something else about
+                  # this call is rejected".
+                  handle_array_dump = (0...2).map { |i| handle_array[i * Fiddle::SIZEOF_VOIDP, Fiddle::SIZEOF_VOIDP].unpack1("Q") }
+                  raise "CreateProcessW failed, GetLastError=\#{err}, " \\
+                    "stdin_handle=\#{stdin_handle.to_i}, out_handle=\#{out_handle.to_i}, " \\
+                    "si.hStdInput=\#{si.hStdInput.to_i}, si.hStdOutput=\#{si.hStdOutput.to_i}, si.hStdError=\#{si.hStdError.to_i}, " \\
+                    "si.lpAttributeList=\#{si.lpAttributeList.to_i}, attr_list=\#{attr_list.to_i}, " \\
+                    "handle_array=\#{handle_array.to_i}, handle_array_dump=\#{handle_array_dump.inspect}, " \\
+                    "si.cb=\#{si.cb}, si.dwFlags=\#{si.dwFlags}"
+                end
 
                 # A bounded wait, not INFINITE - if gcc's own children
                 # genuinely deadlock on something pipe/handle-related (the
