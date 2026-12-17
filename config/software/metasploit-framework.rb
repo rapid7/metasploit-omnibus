@@ -184,64 +184,22 @@ build do
       bundle_env[path_key] = "#{msys64_dir}/ucrt64/bin#{File::PATH_SEPARATOR}#{msys64_dir}/usr/bin#{File::PATH_SEPARATOR}#{bundle_env[path_key]}"
     end
 
-    # TEMPORARY diagnostic: cc1.exe and as.exe, invoked directly (bypassing
-    # gcc's own driver entirely), both work fine as direct Ruby children -
-    # as.exe exits 0 and produces a real .o file; cc1.exe's only failure
-    # was a real, expected "stdarg.h not found" from this test omitting
-    # gcc's own -iprefix/-isysroot flags, not the silent mystery failure.
-    # That narrows this down specifically to gcc's own orchestration of
-    # its children (spawning them, piping cc1's output into as) breaking
-    # only when gcc itself is a Ruby-spawned process. Force gcc to write a
-    # real intermediate .s file via -save-temps=obj instead of relying on
-    # -pipe's absence alone (removing just -pipe from the command didn't
-    # change the outcome earlier, but that doesn't confirm gcc actually
-    # stopped using a pipe internally), to see if that avoids whatever
-    # breaks in the handoff.
-    block "Diagnostic: full gcc link with -save-temps=obj" do
-      scratch_dir = "#{install_dir}/embedded/_cc1_diag"
-      Dir.mkdir(scratch_dir) unless Dir.exist?(scratch_dir)
-      File.write("#{scratch_dir}/conftest.c", <<~C)
-        #include "ruby.h"
-
-        #include <winsock2.h>
-        #include <windows.h>
-        int main(int argc, char **argv)
-        {
-          return !!argv[argc];
-        }
-      C
-      ruby_inc = "#{install_dir}/embedded/include/ruby-#{ruby_abi_version}"
-      gcc = "#{msys64_dir}/ucrt64/bin/gcc.exe"
-      link_cmd = "\"#{gcc}\" -o conftest.exe -I#{ruby_inc}/x64-mingw-ucrt -I#{ruby_inc}/ruby/backward -I#{ruby_inc} -I. " \
-        "-D_WIN32_WINNT=0x0600 -D__MINGW_USE_VC2005_COMPAT -D_FILE_OFFSET_BITS=64 -O3 -fstack-protector-strong -save-temps=obj conftest.c " \
-        "-L. -L#{install_dir}/embedded/lib -L. -s -fstack-protector-strong -lpthread -Wl,--no-as-needed " \
-        "-lx64-ucrt-ruby340 -lshell32 -lws2_32 -liphlpapi -limagehlp -lshlwapi -lbcrypt"
-      out = IO.popen(bundle_env, link_cmd, chdir: scratch_dir, err: [:child, :out], &:read)
-      status = $?
-      puts "==== full gcc link with -save-temps=obj via Ruby IO.popen ===="
-      puts "command: #{link_cmd}"
-      puts "status=#{status.inspect}"
-      puts "output=#{out.inspect}"
-      puts "conftest.s exists=#{File.exist?("#{scratch_dir}/conftest.s")} size=#{File.exist?("#{scratch_dir}/conftest.s") ? File.size("#{scratch_dir}/conftest.s") : nil}"
-      puts "conftest.o exists=#{File.exist?("#{scratch_dir}/conftest.o")}"
-      puts "conftest.exe exists=#{File.exist?("#{scratch_dir}/conftest.exe")}"
+    # gcc's cc1->as handoff uses an internal pipe by default on this
+    # toolchain, which silently breaks (exit 1, zero diagnostic output)
+    # whenever gcc itself is spawned by Ruby's own system()/IO.popen
+    # (what mkmf's xsystem and Gem::Ext::Builder's own `make` invocation
+    # both use), while working fine via Omnibus's shellout. -save-temps=obj
+    # forces gcc to write a real intermediate .s file instead of relying on
+    # that pipe, which fixes it - confirmed via a standalone diagnostic
+    # that an otherwise-identical full compile+link went from a silent
+    # exit(1) to a clean exit(0) once this flag was added.
+    %w[CFLAGS CXXFLAGS CPPFLAGS].each do |key|
+      bundle_env[key] = "#{bundle_env[key]} -save-temps=obj".strip
     end
+
   end
-  # Across several Windows CI runs, bigdecimal (both the Ruby-bundled 4.0.1
-  # and Gemfile.lock's pinned 4.1.1), json, byebug, and libyajl2 have each
-  # independently been the first native extension to fail. The exact same
-  # link command, with the exact same embedded gcc, succeeds every time run
-  # via Omnibus's own shellout (Mixlib::ShellOut) but fails every time run
-  # via Ruby's own system()/IO.popen (what mkmf's xsystem uses) - with a
-  # clean, silent exit(1) and zero output. cc1.exe and as.exe both work
-  # fine as direct Ruby children (see the diagnostic above), which narrows
-  # this down to gcc's own orchestration of them - spawning them as its
-  # own children and piping cc1's output into as - breaking specifically
-  # when gcc itself is a Ruby-spawned process. Neither close_others: false,
-  # explicit stdio redirection on Ruby's own system() call, nor pinning
-  # gcc/binutils back a major version changed the outcome. Dump the real
-  # mkmf.log on failure - its command/output never otherwise reach CI
-  # output.
+  # Dump the real mkmf.log on failure - its command/output never
+  # otherwise reach CI output.
   block "bundle install, dumping mkmf.log on failure" do
     bundle_bin = embedded_bin("bundle")
     bundle_jobs = windows? ? 1 : 4
