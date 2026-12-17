@@ -184,19 +184,20 @@ build do
       bundle_env[path_key] = "#{msys64_dir}/ucrt64/bin#{File::PATH_SEPARATOR}#{msys64_dir}/usr/bin#{File::PATH_SEPARATOR}#{bundle_env[path_key]}"
     end
 
-    # TEMPORARY diagnostic: the exact link command that mkmf's have_devel?
-    # runs fails every time via Ruby's own system()/IO.popen but succeeds
-    # every time via Omnibus's shellout, with a clean exit(1) and zero
-    # output either way. A `gcc -v` trace shows cc1.exe piping its output
-    # into as.exe, as.exe printing its version banner, then nothing -
-    # pinning gcc/binutils back a major version, and passing
-    # close_others: false or explicit stdio redirection to the Ruby call,
-    # none changed the outcome. Isolate further: invoke cc1.exe and as.exe
-    # directly (bypassing gcc's own driver and the pipe between them
-    # entirely, writing real files instead) to see whether either tool
-    # itself fails as a direct Ruby child, or only gcc's own orchestration
-    # of them does.
-    block "Diagnostic: invoke cc1.exe and as.exe directly" do
+    # TEMPORARY diagnostic: cc1.exe and as.exe, invoked directly (bypassing
+    # gcc's own driver entirely), both work fine as direct Ruby children -
+    # as.exe exits 0 and produces a real .o file; cc1.exe's only failure
+    # was a real, expected "stdarg.h not found" from this test omitting
+    # gcc's own -iprefix/-isysroot flags, not the silent mystery failure.
+    # That narrows this down specifically to gcc's own orchestration of
+    # its children (spawning them, piping cc1's output into as) breaking
+    # only when gcc itself is a Ruby-spawned process. Force gcc to write a
+    # real intermediate .s file via -save-temps=obj instead of relying on
+    # -pipe's absence alone (removing just -pipe from the command didn't
+    # change the outcome earlier, but that doesn't confirm gcc actually
+    # stopped using a pipe internally), to see if that avoids whatever
+    # breaks in the handoff.
+    block "Diagnostic: full gcc link with -save-temps=obj" do
       scratch_dir = "#{install_dir}/embedded/_cc1_diag"
       Dir.mkdir(scratch_dir) unless Dir.exist?(scratch_dir)
       File.write("#{scratch_dir}/conftest.c", <<~C)
@@ -210,31 +211,20 @@ build do
         }
       C
       ruby_inc = "#{install_dir}/embedded/include/ruby-#{ruby_abi_version}"
-      gcc_libexec = "#{msys64_dir}/ucrt64/lib/gcc/x86_64-w64-mingw32/16.2.0"
-      cc1 = "#{gcc_libexec}/cc1.exe"
-      as = "#{msys64_dir}/ucrt64/bin/as.exe"
-
-      cc1_cmd = "\"#{cc1}\" -quiet -I#{ruby_inc}/x64-mingw-ucrt -I#{ruby_inc}/ruby/backward -I#{ruby_inc} -I. " \
-        "-D_REENTRANT -D_WIN32_WINNT=0x0600 -D__MINGW_USE_VC2005_COMPAT -D_FILE_OFFSET_BITS=64 conftest.c " \
-        "-quiet -dumpbase conftest.c -dumpbase-ext .c -mtune=generic -march=nocona -O3 -fstack-protector-strong -o conftest.s"
-      cc1_out = IO.popen(bundle_env, cc1_cmd, chdir: scratch_dir, err: [:child, :out], &:read)
-      cc1_status = $?
-      puts "==== direct cc1.exe invocation via Ruby IO.popen ===="
-      puts "command: #{cc1_cmd}"
-      puts "status=#{cc1_status.inspect}"
-      puts "output=#{cc1_out.inspect}"
-      puts "conftest.s exists=#{File.exist?("#{scratch_dir}/conftest.s")}"
-
-      if File.exist?("#{scratch_dir}/conftest.s")
-        as_cmd = "\"#{as}\" -o conftest.o conftest.s"
-        as_out = IO.popen(bundle_env, as_cmd, chdir: scratch_dir, err: [:child, :out], &:read)
-        as_status = $?
-        puts "==== direct as.exe invocation via Ruby IO.popen ===="
-        puts "command: #{as_cmd}"
-        puts "status=#{as_status.inspect}"
-        puts "output=#{as_out.inspect}"
-        puts "conftest.o exists=#{File.exist?("#{scratch_dir}/conftest.o")}"
-      end
+      gcc = "#{msys64_dir}/ucrt64/bin/gcc.exe"
+      link_cmd = "\"#{gcc}\" -o conftest.exe -I#{ruby_inc}/x64-mingw-ucrt -I#{ruby_inc}/ruby/backward -I#{ruby_inc} -I. " \
+        "-D_WIN32_WINNT=0x0600 -D__MINGW_USE_VC2005_COMPAT -D_FILE_OFFSET_BITS=64 -O3 -fstack-protector-strong -save-temps=obj conftest.c " \
+        "-L. -L#{install_dir}/embedded/lib -L. -s -fstack-protector-strong -lpthread -Wl,--no-as-needed " \
+        "-lx64-ucrt-ruby340 -lshell32 -lws2_32 -liphlpapi -limagehlp -lshlwapi -lbcrypt"
+      out = IO.popen(bundle_env, link_cmd, chdir: scratch_dir, err: [:child, :out], &:read)
+      status = $?
+      puts "==== full gcc link with -save-temps=obj via Ruby IO.popen ===="
+      puts "command: #{link_cmd}"
+      puts "status=#{status.inspect}"
+      puts "output=#{out.inspect}"
+      puts "conftest.s exists=#{File.exist?("#{scratch_dir}/conftest.s")} size=#{File.exist?("#{scratch_dir}/conftest.s") ? File.size("#{scratch_dir}/conftest.s") : nil}"
+      puts "conftest.o exists=#{File.exist?("#{scratch_dir}/conftest.o")}"
+      puts "conftest.exe exists=#{File.exist?("#{scratch_dir}/conftest.exe")}"
     end
   end
   # Across several Windows CI runs, bigdecimal (both the Ruby-bundled 4.0.1
@@ -243,12 +233,15 @@ build do
   # link command, with the exact same embedded gcc, succeeds every time run
   # via Omnibus's own shellout (Mixlib::ShellOut) but fails every time run
   # via Ruby's own system()/IO.popen (what mkmf's xsystem uses) - with a
-  # clean, silent exit(1) and zero output, after a `gcc -v` trace shows
-  # cc1.exe piping into as.exe, as.exe printing its version banner, then
-  # nothing. Neither close_others: false, explicit stdio redirection on
-  # Ruby's own system() call, nor pinning gcc/binutils back a major
-  # version changed that. Dump the real mkmf.log on failure - its
-  # command/output never otherwise reach CI output.
+  # clean, silent exit(1) and zero output. cc1.exe and as.exe both work
+  # fine as direct Ruby children (see the diagnostic above), which narrows
+  # this down to gcc's own orchestration of them - spawning them as its
+  # own children and piping cc1's output into as - breaking specifically
+  # when gcc itself is a Ruby-spawned process. Neither close_others: false,
+  # explicit stdio redirection on Ruby's own system() call, nor pinning
+  # gcc/binutils back a major version changed the outcome. Dump the real
+  # mkmf.log on failure - its command/output never otherwise reach CI
+  # output.
   block "bundle install, dumping mkmf.log on failure" do
     bundle_bin = embedded_bin("bundle")
     bundle_jobs = windows? ? 1 : 4
