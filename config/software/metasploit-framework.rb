@@ -349,6 +349,7 @@ build do
               # Thread=FALSE, Input=TRUE, Additive=FALSE)
               PROC_THREAD_ATTRIBUTE_HANDLE_LIST = 0x0002000D
               HANDLE_FLAG_INHERIT = 0x00000001
+              INVALID_HANDLE_VALUE = (1 << 64) - 1
 
               # Reusing this process's own stdout/stderr handles (via
               # GetStdHandle) failed identically to Ruby's own spawning -
@@ -367,7 +368,18 @@ build do
                 path_buf = Fiddle::Pointer.malloc(path_wstr.bytesize, Fiddle::RUBY_FREE)
                 path_buf[0, path_wstr.bytesize] = path_wstr
 
-                CreateFileW(path_buf, access, FILE_SHARE_READ | FILE_SHARE_WRITE, sa, creation_disposition, FILE_ATTRIBUTE_NORMAL, nil)
+                handle = CreateFileW(path_buf, access, FILE_SHARE_READ | FILE_SHARE_WRITE, sa, creation_disposition, FILE_ATTRIBUTE_NORMAL, nil)
+                err = Fiddle.win32_last_error
+                # CreateFileW returns INVALID_HANDLE_VALUE (all bits set,
+                # not NULL) on failure - this was never checked before, so
+                # a failure here would have silently handed a bogus handle
+                # down into the handle list, surfacing later as
+                # CreateProcessW's own opaque ERROR_INVALID_HANDLE instead
+                # of pointing at the real failure.
+                if handle.to_i == 0 || handle.to_i == INVALID_HANDLE_VALUE
+                  raise "CreateFileW(\#{path}) failed, GetLastError=\#{err}"
+                end
+                handle
               end
 
               def self.inheritable_file_handle(path)
@@ -401,7 +413,11 @@ build do
                 # already requests this via SECURITY_ATTRIBUTES, but mark it
                 # explicitly too, defensively, since CreateProcessW rejects
                 # the whole call outright if any listed handle isn't.
-                handles.each { |h| SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) }
+                handles.each do |h|
+                  ok = SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)
+                  err = Fiddle.win32_last_error
+                  raise "SetHandleInformation(\#{h.to_i}) failed, GetLastError=\#{err}" if ok == 0
+                end
 
                 size_buf = Fiddle::Pointer.malloc(Fiddle::SIZEOF_VOIDP, Fiddle::RUBY_FREE)
                 InitializeProcThreadAttributeList(nil, 1, 0, size_buf)
