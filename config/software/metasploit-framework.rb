@@ -184,6 +184,58 @@ build do
       bundle_env[path_key] = "#{msys64_dir}/ucrt64/bin#{File::PATH_SEPARATOR}#{msys64_dir}/usr/bin#{File::PATH_SEPARATOR}#{bundle_env[path_key]}"
     end
 
+    # TEMPORARY diagnostic: the exact link command that mkmf's have_devel?
+    # runs fails every time via Ruby's own system()/IO.popen but succeeds
+    # every time via Omnibus's shellout, with a clean exit(1) and zero
+    # output either way. A `gcc -v` trace shows cc1.exe piping its output
+    # into as.exe, as.exe printing its version banner, then nothing -
+    # pinning gcc/binutils back a major version, and passing
+    # close_others: false or explicit stdio redirection to the Ruby call,
+    # none changed the outcome. Isolate further: invoke cc1.exe and as.exe
+    # directly (bypassing gcc's own driver and the pipe between them
+    # entirely, writing real files instead) to see whether either tool
+    # itself fails as a direct Ruby child, or only gcc's own orchestration
+    # of them does.
+    block "Diagnostic: invoke cc1.exe and as.exe directly" do
+      scratch_dir = "#{install_dir}/embedded/_cc1_diag"
+      Dir.mkdir(scratch_dir) unless Dir.exist?(scratch_dir)
+      File.write("#{scratch_dir}/conftest.c", <<~C)
+        #include "ruby.h"
+
+        #include <winsock2.h>
+        #include <windows.h>
+        int main(int argc, char **argv)
+        {
+          return !!argv[argc];
+        }
+      C
+      ruby_inc = "#{install_dir}/embedded/include/ruby-#{ruby_abi_version}"
+      gcc_libexec = "#{msys64_dir}/ucrt64/lib/gcc/x86_64-w64-mingw32/16.2.0"
+      cc1 = "#{gcc_libexec}/cc1.exe"
+      as = "#{msys64_dir}/ucrt64/bin/as.exe"
+
+      cc1_cmd = "\"#{cc1}\" -quiet -I#{ruby_inc}/x64-mingw-ucrt -I#{ruby_inc}/ruby/backward -I#{ruby_inc} -I. " \
+        "-D_REENTRANT -D_WIN32_WINNT=0x0600 -D__MINGW_USE_VC2005_COMPAT -D_FILE_OFFSET_BITS=64 conftest.c " \
+        "-quiet -dumpbase conftest.c -dumpbase-ext .c -mtune=generic -march=nocona -O3 -fstack-protector-strong -o conftest.s"
+      cc1_out = IO.popen(bundle_env, cc1_cmd, chdir: scratch_dir, err: [:child, :out], &:read)
+      cc1_status = $?
+      puts "==== direct cc1.exe invocation via Ruby IO.popen ===="
+      puts "command: #{cc1_cmd}"
+      puts "status=#{cc1_status.inspect}"
+      puts "output=#{cc1_out.inspect}"
+      puts "conftest.s exists=#{File.exist?("#{scratch_dir}/conftest.s")}"
+
+      if File.exist?("#{scratch_dir}/conftest.s")
+        as_cmd = "\"#{as}\" -o conftest.o conftest.s"
+        as_out = IO.popen(bundle_env, as_cmd, chdir: scratch_dir, err: [:child, :out], &:read)
+        as_status = $?
+        puts "==== direct as.exe invocation via Ruby IO.popen ===="
+        puts "command: #{as_cmd}"
+        puts "status=#{as_status.inspect}"
+        puts "output=#{as_out.inspect}"
+        puts "conftest.o exists=#{File.exist?("#{scratch_dir}/conftest.o")}"
+      end
+    end
   end
   # Across several Windows CI runs, bigdecimal (both the Ruby-bundled 4.0.1
   # and Gemfile.lock's pinned 4.1.1), json, byebug, and libyajl2 have each
@@ -193,12 +245,10 @@ build do
   # via Ruby's own system()/IO.popen (what mkmf's xsystem uses) - with a
   # clean, silent exit(1) and zero output, after a `gcc -v` trace shows
   # cc1.exe piping into as.exe, as.exe printing its version banner, then
-  # nothing. Neither close_others: false nor explicit stdio redirection on
-  # Ruby's own system() call changed that. See ruby-windows-devkit.rb for
-  # the current attempt: pinning back to an older gcc/binutils pairing, to
-  # test whether this is a regression in the current toolchain snapshot.
-  # Dump the real mkmf.log on failure - its command/output never otherwise
-  # reach CI output.
+  # nothing. Neither close_others: false, explicit stdio redirection on
+  # Ruby's own system() call, nor pinning gcc/binutils back a major
+  # version changed that. Dump the real mkmf.log on failure - its
+  # command/output never otherwise reach CI output.
   block "bundle install, dumping mkmf.log on failure" do
     bundle_bin = embedded_bin("bundle")
     bundle_jobs = windows? ? 1 : 4
