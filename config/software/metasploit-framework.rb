@@ -239,7 +239,7 @@ build do
             $LDFLAGS = $LDFLAGS.gsub(/-pipe\\b/, "").strip
 
             module MakeMakefile
-              alias_method :xsystem_without_pgroup_fix, :xsystem
+              alias_method :xsystem_without_cmd_shell_fix, :xsystem
 
               def xsystem(command, werror: false)
                 env, command = expand_command(command)
@@ -248,13 +248,13 @@ build do
                   if werror
                     result = nil
                     Logging.postpone do |log|
-                      output = IO.popen(env, command, close_others: false, new_pgroup: true, &:read)
+                      output = IO.popen(env, ["cmd.exe", "/c", command], &:read)
                       result = ($?.success? and File.zero?(log.path))
                       output
                     end
                     result
                   else
-                    system(env, *command, close_others: false, new_pgroup: true)
+                    system(env, "cmd.exe", "/c", command)
                   end
                 end
               end
