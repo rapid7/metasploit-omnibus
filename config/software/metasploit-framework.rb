@@ -176,34 +176,6 @@ build do
       bundle_env[path_key] = "#{msys64_dir}/ucrt64/bin#{File::PATH_SEPARATOR}#{msys64_dir}/usr/bin#{File::PATH_SEPARATOR}#{bundle_env[path_key]}"
     end
 
-    # TEMPORARY diagnostic: compile bigdecimal's exact have_builtin_func
-    # check source directly with gcc, bypassing mkmf's try_do/have_devel?
-    # wrapper entirely, to see the real compiler output instead of mkmf's
-    # generic "the compiler failed to generate an executable file" message.
-    # mkmf prepends COMMON_HEADERS (ruby.h/winsock2.h/windows.h) to every
-    # checked program on this platform, matching what every captured
-    # mkmf.log has shown. Remove once no longer needed.
-    block "Diagnostic: compile bigdecimal's __builtin_clz check directly" do
-      src = <<~C
-        #include "ruby.h"
-
-        #include <winsock2.h>
-        #include <windows.h>
-        int foo;
-        int main() { __builtin_clz(0); return 0; }
-      C
-      src_path = "#{install_dir}/embedded/_clz_check.c"
-      File.write(src_path, src)
-      gcc = "#{msys64_dir}/ucrt64/bin/gcc.exe"
-      ruby_inc = "#{install_dir}/embedded/include/ruby-#{ruby_abi_version}"
-      cflags = "-I#{ruby_inc}/x64-mingw-ucrt -I#{ruby_inc}/ruby/backward -I#{ruby_inc} -I#{install_dir}/embedded -D_WIN32_WINNT=0x0600 -D__MINGW_USE_VC2005_COMPAT -D_FILE_OFFSET_BITS=64 -O3 -fstack-protector-strong"
-      cmd = shellout("\"#{gcc}\" #{cflags} -c \"#{src_path}\" -o \"#{install_dir}/embedded/_clz_check.o\"", env: bundle_env, returns: [0, 1])
-      puts "==== direct gcc compile of bigdecimal's __builtin_clz check ===="
-      puts "command: #{gcc} #{cflags} -c #{src_path}"
-      puts "exitstatus=#{cmd.exitstatus}"
-      puts "stdout: #{cmd.stdout}"
-      puts "stderr: #{cmd.stderr}"
-    end
   end
   # Across several Windows CI runs, bigdecimal (both the Ruby-bundled 4.0.1
   # and Gemfile.lock's pinned 4.1.1), json, byebug, and libyajl2 have each
@@ -212,11 +184,24 @@ build do
   # between gems. That points at mkmf's own compiler sanity check
   # (have_devel?, a plain compile+link with no special flags) intermittently
   # failing in a fresh ruby.exe subprocess, not a deterministic bug in any
-  # one gem's extconf.rb. Rely on Omnibus's own build_retries (see
-  # omnibus.rb) to retry the whole bundle install on failure instead of
-  # continuing to chase an exact cause for what looks like CI-environment
-  # flakiness (e.g. antivirus scanning interfering with conftest.exe).
-  bundle "install --jobs=4 --verbose", env: bundle_env
+  # one gem's extconf.rb. A standalone direct-gcc compile of the exact failed
+  # check succeeds every time, so the compiler/flags/headers are fine - the
+  # failure is specific to mkmf's own invocation. Dump the real mkmf.log on
+  # failure (its command/output never otherwise reach CI output) instead of
+  # guessing further.
+  block "bundle install, dumping mkmf.log on failure" do
+    bundle_bin = embedded_bin("bundle")
+    cmd = shellout("#{bundle_bin} install --jobs=4 --verbose", env: bundle_env, returns: [0, 5])
+    puts cmd.stdout
+    puts cmd.stderr
+    if cmd.exitstatus != 0
+      Dir.glob("#{install_dir}/embedded/lib/ruby/gems/*/extensions/*/*/*/mkmf.log").each do |mkmf_log|
+        puts "==== #{mkmf_log} ===="
+        puts File.read(mkmf_log)
+      end
+      raise "bundle install failed with exit status #{cmd.exitstatus}"
+    end
+  end
 
   if windows?
     # Copy required runtime DLLs from MSYS2 ucrt64 to embedded/bin.
