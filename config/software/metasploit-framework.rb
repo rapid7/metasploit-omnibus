@@ -329,7 +329,6 @@ build do
               extern "BOOL GetExitCodeProcess(HANDLE, void*)"
               extern "BOOL CloseHandle(HANDLE)"
               extern "HANDLE GetStdHandle(DWORD)"
-              extern "DWORD GetLastError()"
               extern "HANDLE CreateFileW(LPCWSTR, DWORD, DWORD, void*, DWORD, DWORD, HANDLE)"
               extern "BOOL InitializeProcThreadAttributeList(void*, DWORD, DWORD, void*)"
               extern "BOOL UpdateProcThreadAttribute(void*, DWORD, void*, void*, void*, void*, void*)"
@@ -394,7 +393,7 @@ build do
 
                 attr_list = Fiddle::Pointer.malloc(list_size, Fiddle::RUBY_FREE)
                 ok = InitializeProcThreadAttributeList(attr_list, 1, 0, size_buf)
-                err = GetLastError()
+                err = Fiddle.win32_last_error
                 raise "InitializeProcThreadAttributeList failed, GetLastError=\#{err}" if ok == 0
 
                 handle_array = Fiddle::Pointer.malloc(Fiddle::SIZEOF_VOIDP * handles.size, Fiddle::RUBY_FREE)
@@ -403,7 +402,7 @@ build do
                 end
 
                 ok = UpdateProcThreadAttribute(attr_list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handle_array, Fiddle::SIZEOF_VOIDP * handles.size, nil, nil)
-                err = GetLastError()
+                err = Fiddle.win32_last_error
                 raise "UpdateProcThreadAttribute failed, GetLastError=\#{err}" if ok == 0
 
                 attr_list
@@ -428,11 +427,18 @@ build do
                 cmd_buf = Fiddle::Pointer.malloc(cmd_wstr.bytesize, Fiddle::RUBY_FREE)
                 cmd_buf[0, cmd_wstr.bytesize] = cmd_wstr
 
-                # Capture GetLastError() immediately in a local - any
-                # intervening call (even Ruby's own GC) can reset it before
-                # it's read, making it unreliable if not grabbed right away.
+                # Fiddle.win32_last_error, not our own GetLastError() extern
+                # call: every extern-function call Fiddle makes resets the
+                # thread's Win32 last-error as a side effect of its own
+                # marshalling/dispatch, so a *second*, separate Fiddle call
+                # to GetLastError() can never see the error CreateProcessW
+                # actually set - it would only ever observe whatever that
+                # second call's own invocation left behind (empirically,
+                # always 0). Fiddle captures the real value internally,
+                # immediately after each native call returns, specifically
+                # to work around this.
                 ok = CreateProcessW(nil, cmd_buf, nil, nil, 1, EXTENDED_STARTUPINFO_PRESENT, nil, nil, si, pi)
-                err = GetLastError()
+                err = Fiddle.win32_last_error
                 raise "CreateProcessW failed, GetLastError=\#{err}" if ok == 0
 
                 # A bounded wait, not INFINITE - if gcc's own children
