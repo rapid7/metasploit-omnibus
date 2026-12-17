@@ -331,14 +331,17 @@ build do
           )
           exported = export_cmd.stdout.scan(/^\s*\[\s*\d+\]\s+([A-Za-z_]\w*)\s*$/).flatten
 
-          # TEMPORARY: dump a raw sample of the first DLL's export table
-          # text once, so the export-parsing regex above can be corrected
-          # directly if the real format doesn't match what's assumed here,
-          # the same way the import-table regex needed fixing.
+          # TEMPORARY: the first attempt's raw sample only showed the
+          # Export Address Table (ordinals/addresses, no names) - the
+          # actual names live in a separate, later "[.../Name Pointer]
+          # Table" section. "Name Pointer" appears twice: once in the
+          # "Number in:" summary near the top, once as this section's own
+          # heading right before the listing - take the *last* occurrence
+          # to land on the real listing, not the summary.
           unless dumped_raw_sample
-            idx = export_cmd.stdout.index(/Export Table|\[Ordinal/i)
-            puts "==== raw #{dll} export section sample ===="
-            puts idx ? export_cmd.stdout[idx, 1500] : export_cmd.stdout[0, 1500]
+            idx = export_cmd.stdout.rindex(/Name Pointer/)
+            puts "==== raw #{dll} export name-table section sample ===="
+            puts idx ? export_cmd.stdout[idx, 2000] : export_cmd.stdout[0, 1500]
             dumped_raw_sample = true
           end
 
