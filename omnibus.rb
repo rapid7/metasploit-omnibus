@@ -39,7 +39,14 @@ use_git_caching false
 # Customize compiler bits
 # ------------------------------
 # solaris_compiler 'gcc'
-# build_retries 5
+# Windows native extension builds intermittently fail have_devel?'s
+# compiler sanity check with a silent, zero-output exit(1) - root cause
+# still under investigation, but it isn't 100% deterministic (different
+# runs have gotten further than others under identical conditions).
+# Omnibus retries each individual build command (not the whole software),
+# so a high count here is cheap - each retry is just one more bundle
+# install attempt, not a full rebuild.
+build_retries 15
 # fetcher_read_timeout 120
 
 # Load additional software
