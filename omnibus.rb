@@ -39,14 +39,12 @@ use_git_caching false
 # Customize compiler bits
 # ------------------------------
 # solaris_compiler 'gcc'
-# Windows native extension builds intermittently fail have_devel?'s
-# compiler sanity check with a silent, zero-output exit(1) - root cause
-# still under investigation, but it isn't 100% deterministic (different
-# runs have gotten further than others under identical conditions).
-# Omnibus retries each individual build command (not the whole software),
-# so a high count here is cheap - each retry is just one more bundle
-# install attempt, not a full rebuild.
-build_retries 15
+# build_retries 5 uses an exponential backoff (5s, 10s, 20s, 40s...) that
+# would burn through most of a 180-minute job timeout sleeping rather than
+# actually retrying by around the 10th attempt. See metasploit-framework.rb
+# for a tighter, fixed-delay retry loop used for the Windows bundle install
+# specifically instead.
+# build_retries 5
 # fetcher_read_timeout 120
 
 # Load additional software

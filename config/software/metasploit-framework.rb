@@ -266,18 +266,29 @@ build do
 
     bundle_bin = embedded_bin("bundle")
     bundle_jobs = windows? ? 1 : 4
-    cmd = shellout("#{bundle_bin} install --jobs=#{bundle_jobs} --verbose", env: bundle_env, returns: [0, 5])
-    puts cmd.stdout
-    puts cmd.stderr
-    if cmd.exitstatus != 0
+    # Retry with a short, fixed delay rather than Omnibus's own build_retries,
+    # whose exponential backoff (5s, 10s, 20s, 40s...) would burn through most
+    # of the job's 180-minute timeout sleeping rather than actually retrying
+    # by around the 10th attempt. This isn't 100% deterministic (different
+    # runs have gotten further than others under identical conditions), so
+    # more, faster attempts within the same time budget is the goal.
+    max_attempts = windows? ? 30 : 1
+    max_attempts.times do |attempt|
+      cmd = shellout("#{bundle_bin} install --jobs=#{bundle_jobs} --verbose", env: bundle_env, returns: [0, 5])
+      puts cmd.stdout
+      puts cmd.stderr
+      break if cmd.exitstatus == 0
+
       Dir.glob("#{install_dir}/embedded/lib/ruby/gems/*/extensions/*/*/*/mkmf.log").each do |mkmf_log|
         puts "==== #{mkmf_log} ===="
         puts File.read(mkmf_log)
       end
-      # Raise Omnibus's own CommandFailed, not a plain RuntimeError - Config.build_retries'
-      # with_retries only rescues CommandFailed/CommandTimeout, so a bare raise here
-      # silently bypassed retries entirely regardless of the configured count.
-      raise Omnibus::CommandFailed.new(cmd)
+      if attempt == max_attempts - 1
+        raise Omnibus::CommandFailed.new(cmd)
+      else
+        puts "bundle install failed (attempt #{attempt + 1}/#{max_attempts}), retrying in 2s..."
+        sleep 2
+      end
     end
   end
 
