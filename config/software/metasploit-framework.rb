@@ -334,6 +334,7 @@ build do
               extern "BOOL InitializeProcThreadAttributeList(void*, DWORD, DWORD, void*)"
               extern "BOOL UpdateProcThreadAttribute(void*, DWORD, void*, void*, void*, void*, void*)"
               extern "void DeleteProcThreadAttributeList(void*)"
+              extern "BOOL SetHandleInformation(HANDLE, DWORD, DWORD)"
 
               STARTF_USESTDHANDLES = 0x00000100
               INFINITE = 0xFFFFFFFF
@@ -347,6 +348,7 @@ build do
               # ProcThreadAttributeValue(ProcThreadAttributeHandleList=13,
               # Thread=FALSE, Input=TRUE, Additive=FALSE)
               PROC_THREAD_ATTRIBUTE_HANDLE_LIST = 0x0002000D
+              HANDLE_FLAG_INHERIT = 0x00000001
 
               # Reusing this process's own stdout/stderr handles (via
               # GetStdHandle) failed identically to Ruby's own spawning -
@@ -378,13 +380,21 @@ build do
               # bInheritHandles=TRUE's "inherit everything inheritable"
               # default.
               def self.restricted_handle_list(handles)
+                # Every handle listed in PROC_THREAD_ATTRIBUTE_HANDLE_LIST
+                # must itself already be marked inheritable - GetStdHandle's
+                # return value isn't necessarily marked that way, unlike
+                # inheritable_file_handle's CreateFileW call, which already
+                # requests it via SECURITY_ATTRIBUTES.
+                handles.each { |h| SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) }
+
                 size_buf = Fiddle::Pointer.malloc(Fiddle::SIZEOF_VOIDP, Fiddle::RUBY_FREE)
                 InitializeProcThreadAttributeList(nil, 1, 0, size_buf)
                 list_size = size_buf[0, Fiddle::SIZEOF_VOIDP].unpack1("Q")
 
                 attr_list = Fiddle::Pointer.malloc(list_size, Fiddle::RUBY_FREE)
                 ok = InitializeProcThreadAttributeList(attr_list, 1, 0, size_buf)
-                raise "InitializeProcThreadAttributeList failed, GetLastError=\#{GetLastError()}" if ok == 0
+                err = GetLastError()
+                raise "InitializeProcThreadAttributeList failed, GetLastError=\#{err}" if ok == 0
 
                 handle_array = Fiddle::Pointer.malloc(Fiddle::SIZEOF_VOIDP * handles.size, Fiddle::RUBY_FREE)
                 handles.each_with_index do |h, i|
@@ -392,7 +402,8 @@ build do
                 end
 
                 ok = UpdateProcThreadAttribute(attr_list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handle_array, Fiddle::SIZEOF_VOIDP * handles.size, nil, nil)
-                raise "UpdateProcThreadAttribute failed, GetLastError=\#{GetLastError()}" if ok == 0
+                err = GetLastError()
+                raise "UpdateProcThreadAttribute failed, GetLastError=\#{err}" if ok == 0
 
                 attr_list
               end
@@ -416,8 +427,12 @@ build do
                 cmd_buf = Fiddle::Pointer.malloc(cmd_wstr.bytesize, Fiddle::RUBY_FREE)
                 cmd_buf[0, cmd_wstr.bytesize] = cmd_wstr
 
+                # Capture GetLastError() immediately in a local - any
+                # intervening call (even Ruby's own GC) can reset it before
+                # it's read, making it unreliable if not grabbed right away.
                 ok = CreateProcessW(nil, cmd_buf, nil, nil, 1, EXTENDED_STARTUPINFO_PRESENT, nil, nil, si, pi)
-                raise "CreateProcessW failed, GetLastError=\#{GetLastError()}" if ok == 0
+                err = GetLastError()
+                raise "CreateProcessW failed, GetLastError=\#{err}" if ok == 0
 
                 WaitForSingleObject(pi.hProcess, INFINITE)
 
