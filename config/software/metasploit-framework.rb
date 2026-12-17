@@ -367,6 +367,32 @@ build do
               end
             end
 
+            # TEMPORARY diagnostic: a raw CreateProcessW call, from WITHIN
+            # this exact embedded ruby.exe process, still failed identically
+            # to Ruby's own spawning for the real gcc link - which actually
+            # means the earlier "succeeds via Mixlib::ShellOut" baseline was
+            # confounded: that ran in the *outer* RubyInstaller 3.2.5
+            # process driving the Omnibus build script, a different Ruby
+            # version/installation entirely, never from within this
+            # embedded 3.4.0 process. Test whether ANY process spawn - not
+            # nested, not nested-pipe-involving - succeeds from within this
+            # exact process via this exact mechanism, to isolate whether the
+            # problem is specific to nested grandchild spawning (gcc->cc1->
+            # as) or something more fundamental about this process itself.
+            diag_log = File.open(#{"#{install_dir}/embedded/_createprocess_diag.log".inspect}, "a")
+            begin
+              gcc_path = "\#{ENV['Path'].split(File::PATH_SEPARATOR).find { |p| File.exist?(File.join(p, 'gcc.exe')) }}/gcc.exe".tr("\\\\", "/")
+              out_path = File.join(Dir.pwd, "_createprocess_diag_out.log")
+              exit_code = Win32CreateProcess.run("\\"\#{gcc_path}\\" --version", out_path)
+              output = File.exist?(out_path) ? File.read(out_path) : "(no output file)"
+              diag_log.puts("\#{Time.now} pid=\#{Process.pid} cwd=\#{Dir.pwd} gcc_path=\#{gcc_path} exit_code=\#{exit_code}")
+              diag_log.puts("output: \#{output.inspect}")
+            rescue StandardError => e
+              diag_log.puts("\#{Time.now} pid=\#{Process.pid} raised \#{e.class}: \#{e.message}")
+            ensure
+              diag_log.close
+            end
+
             module MakeMakefile
               alias_method :xsystem_without_createprocess_fix, :xsystem
 
@@ -428,6 +454,11 @@ build do
         puts File.read(mkmf_log)
       end
       if attempt == max_attempts - 1
+        createprocess_diag_log = "#{install_dir}/embedded/_createprocess_diag.log"
+        if File.exist?(createprocess_diag_log)
+          puts "==== #{createprocess_diag_log} ===="
+          puts File.read(createprocess_diag_log)
+        end
         raise Omnibus::CommandFailed.new(cmd)
       else
         puts "bundle install failed (attempt #{attempt + 1}/#{max_attempts}), retrying in 2s..."
