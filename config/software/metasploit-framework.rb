@@ -176,6 +176,20 @@ build do
       bundle_env[path_key] = "#{msys64_dir}/ucrt64/bin#{File::PATH_SEPARATOR}#{msys64_dir}/usr/bin#{File::PATH_SEPARATOR}#{bundle_env[path_key]}"
     end
 
+    # mkmf's compiler sanity check (have_devel?) links a tiny conftest.exe via
+    # gcc, then immediately calls File.executable? on it. Reading mkmf.log
+    # from a failed build shows gcc/ld producing no error output at all for
+    # this check, yet have_devel? still comes back false - so the stat right
+    # after linking is losing a race against something (antivirus, or gcc's
+    # own collect2/ld sub-process not having fully flushed the file to disk
+    # yet), not a real compiler failure. Once have_devel? is false it's
+    # memoized for the rest of that ruby.exe process, so whichever gem's
+    # extconf.rb happens to run first and hit the race is the one that fails
+    # - matching bigdecimal/json/byebug/ffi/libyajl2 each independently being
+    # the first failure across different runs. Retry the stat briefly before
+    # giving up, regardless of what's actually causing it to be transient.
+    mkmf_stat_retry_patch = "#{install_dir}/embedded/_mkmf_stat_retry.rb"
+    bundle_env['RUBYOPT'] = ["-r#{mkmf_stat_retry_patch}", bundle_env['RUBYOPT']].compact.join(' ')
   end
   # Across several Windows CI runs, bigdecimal (both the Ruby-bundled 4.0.1
   # and Gemfile.lock's pinned 4.1.1), json, byebug, and libyajl2 have each
@@ -190,6 +204,28 @@ build do
   # failure (its command/output never otherwise reach CI output) instead of
   # guessing further.
   block "bundle install, dumping mkmf.log on failure" do
+    if windows?
+      File.write("#{install_dir}/embedded/_mkmf_stat_retry.rb", <<~RUBY)
+        require "mkmf"
+
+        module MakeMakefile
+          alias_method :try_link0_without_stat_retry, :try_link0
+
+          def try_link0(*args, **kwargs, &block)
+            result = try_link0_without_stat_retry(*args, **kwargs, &block)
+            return result if result
+
+            exe = CONFTEST + $EXEEXT
+            5.times do
+              sleep 0.2
+              return exe if File.executable?(exe)
+            end
+            result
+          end
+        end
+      RUBY
+    end
+
     bundle_bin = embedded_bin("bundle")
     cmd = shellout("#{bundle_bin} install --jobs=4 --verbose", env: bundle_env, returns: [0, 5])
     puts cmd.stdout
