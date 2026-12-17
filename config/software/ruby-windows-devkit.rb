@@ -38,28 +38,47 @@ build do
   # 3 - MSYS2 and MINGW development toolchain
   command "#{embedded_dir}/bin/ridk.cmd install 2 3", env: env, cwd: embedded_dir
 
-  # TEMPORARY diagnostic: the real build's gcc->cc1 handoff fails with
-  # cc1.exe itself crashing (STATUS_ENTRYPOINT_NOT_FOUND) - a DLL is
-  # found, but the wrong version, missing an exported function it
-  # expects. Every DLL cc1.exe imports does resolve to a real file in
-  # the right place (confirmed via objdump's PE import table) - so this
-  # looks like gcc and one of its own runtime dependencies (isl, gmp,
-  # mpc, mpfr, zstd, winpthreads, zlib) being mutually inconsistent, not
-  # a missing/misplaced file. `ridk.cmd install` resolves to whatever's
-  # currently on the MSYS2 mirrors with no version pinning at all, so
-  # this could be a transient upstream packaging inconsistency. Check
-  # for file-level corruption against pacman's own package database,
-  # and force a full, consistent reinstall of the toolchain dependency
-  # group so pacman's resolver reconciles everything together.
+  # ridk.cmd above reported success without actually installing the
+  # toolchain (gem native extension builds later failed with "The
+  # compiler failed to generate an executable file"). Install the UCRT64
+  # toolchain explicitly too, since this Ruby build is x64-mingw-ucrt and
+  # that's a no-op (--needed) if ridk already did its job.
+  command "#{embedded_dir}/msys64/usr/bin/bash.exe -lc 'pacman --noconfirm -S --needed mingw-w64-ucrt-x86_64-toolchain'", env: env
+
+  # The Windows build was last known-good on 2026-12-12 (Jenkins #508),
+  # days before this pipeline started forcing a full pacman database
+  # refresh (`-Syyuu` above, see rapid7/metasploit-omnibus#265's mirror-
+  # desync fix). Before that fix, a stale local database most likely kept
+  # CI from ever resolving past whatever mingw-w64-ucrt-x86_64-crt/
+  # headers/winpthreads snapshot predated 14.0.0.r777.g38da246f8
+  # (published 2026-12-03, re-packaged with no code change on 2026-12-07)
+  # - gcc itself hasn't changed since 2026-08-08, ruling it out as the
+  # trigger. With a full refresh now resolving straight to that r777
+  # snapshot, cc1.exe crashes on every invocation with
+  # STATUS_ENTRYPOINT_NOT_FOUND (0xC0000139) - a documented MSYS2/
+  # mingw-w64 Windows failure mode caused by a runtime DLL missing an
+  # export cc1.exe expects (see msys2/MINGW-packages#24355). `pacman -Qkk`
+  # confirms the installed files aren't locally corrupted - this is the
+  # published package itself. Downgrade to the prior snapshot,
+  # 14.0.0.r770.g7e515116e (published 2026-12-01, the last one old enough
+  # to plausibly match the last known-good build) until MSYS2 publishes a
+  # working snapshot newer than r777.
+  pinned_mingw_runtime_pkgs = %w[crt headers winpthreads].map do |pkg|
+    "https://repo.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-#{pkg}-14.0.0.r770.g7e515116e-1-any.pkg.tar.zst"
+  end
+  command "#{embedded_dir}/msys64/usr/bin/bash.exe -lc " \
+    "'pacman --noconfirm -U #{pinned_mingw_runtime_pkgs.join(' ')}'",
+    env: env, log_level: :info, live_stream: $stdout
+
+  # Confirm the pin took and nothing else is locally corrupted against
+  # pacman's own package database (this would not have caught the r777
+  # issue above - it's a legitimate published package, not corruption -
+  # but it's cheap, useful signal for any future toolchain problem).
   command "#{embedded_dir}/msys64/usr/bin/bash.exe -lc " \
     "'pacman -Qkk mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-isl " \
     "mingw-w64-ucrt-x86_64-gmp mingw-w64-ucrt-x86_64-mpc " \
     "mingw-w64-ucrt-x86_64-mpfr mingw-w64-ucrt-x86_64-zstd " \
-    "mingw-w64-ucrt-x86_64-winpthreads mingw-w64-ucrt-x86_64-zlib'",
+    "mingw-w64-ucrt-x86_64-winpthreads mingw-w64-ucrt-x86_64-zlib " \
+    "mingw-w64-ucrt-x86_64-crt mingw-w64-ucrt-x86_64-headers'",
     env: env, returns: (0..255).to_a, log_level: :info, live_stream: $stdout
-
-  command "#{embedded_dir}/msys64/usr/bin/bash.exe -lc " \
-    "'pacman --noconfirm -S --needed mingw-w64-ucrt-x86_64-toolchain'",
-    env: env, log_level: :info, live_stream: $stdout
-
 end

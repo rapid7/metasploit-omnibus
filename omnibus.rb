@@ -39,12 +39,7 @@ use_git_caching false
 # Customize compiler bits
 # ------------------------------
 # solaris_compiler 'gcc'
-# build_retries 5 uses an exponential backoff (5s, 10s, 20s, 40s...) that
-# would burn through most of a 180-minute job timeout sleeping rather than
-# actually retrying by around the 10th attempt. See metasploit-framework.rb
-# for a tighter, fixed-delay retry loop used for the Windows bundle install
-# specifically instead.
-# build_retries 5
+build_retries 5
 # fetcher_read_timeout 120
 
 # Load additional software
