@@ -233,6 +233,8 @@ build do
                 begin
                   create_tmpsrc(src, &b)
                   env, cmd = expand_command(link_command(ldflags, opt))
+                  log.puts("\#{Time.now} cmd=\#{cmd.inspect}")
+                  log.puts("\#{Time.now} cwd=\#{Dir.pwd} libruby=\#{Dir.glob(#{"#{install_dir}/embedded/lib/*ruby*".inspect}).inspect}")
                   output = IO.popen(env, cmd, err: [:child, :out], &:read)
                   status = $?
                   log.puts("\#{Time.now} direct re-run: exitstatus=\#{status.exitstatus} output=\#{output.inspect}")
