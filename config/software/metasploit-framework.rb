@@ -262,6 +262,34 @@ build do
       rescue StandardError => e
         puts "==== cc1.exe direct invocation diagnostic raised #{e.class}: #{e.message} ===="
       end
+
+      # TEMPORARY diagnostic: cc1 exitstatus=-1073741511 (0xC0000139,
+      # STATUS_ENTRYPOINT_NOT_FOUND) persisted identically even with the
+      # exact same PATH the real build uses - ruling out "just a missing
+      # PATH entry in this diagnostic". List exactly which DLLs cc1.exe
+      # actually imports (via objdump's PE import table), and where each
+      # one would actually resolve from, to find the specific
+      # DLL/version mismatch instead of guessing further.
+      begin
+        cc1_dir = File.dirname(cc1_path)
+        puts "==== cc1.exe PE import table ===="
+        objdump_cmd = shellout(
+          "#{msys64_dir}/ucrt64/bin/objdump.exe -p \"#{cc1_path}\"",
+          cwd: gcc_diag_dir,
+          env: diag_env,
+          returns: (0..255).to_a
+        )
+        dll_names = objdump_cmd.stdout.scan(/DLL Name:\s*(\S+)/i).flatten.uniq
+        puts "imported DLLs: #{dll_names.inspect}"
+
+        search_dirs = [cc1_dir, "#{msys64_dir}/ucrt64/bin", "#{msys64_dir}/usr/bin"]
+        dll_names.each do |dll|
+          locations = search_dirs.select { |d| File.exist?(File.join(d, dll)) }
+          puts "#{dll}: found in #{locations.inspect}"
+        end
+      rescue StandardError => e
+        puts "==== cc1.exe PE import table diagnostic raised #{e.class}: #{e.message} ===="
+      end
     end
   end
   # gcc's cc1->as handoff breaks silently (exit 1, zero diagnostic output)
