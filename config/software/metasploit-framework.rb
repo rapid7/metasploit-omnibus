@@ -328,7 +328,6 @@ build do
               extern "DWORD WaitForSingleObject(HANDLE, DWORD)"
               extern "BOOL GetExitCodeProcess(HANDLE, void*)"
               extern "BOOL CloseHandle(HANDLE)"
-              extern "HANDLE GetStdHandle(DWORD)"
               extern "HANDLE CreateFileW(LPCWSTR, DWORD, DWORD, void*, DWORD, DWORD, HANDLE)"
               extern "BOOL InitializeProcThreadAttributeList(void*, DWORD, DWORD, void*)"
               extern "BOOL UpdateProcThreadAttribute(void*, DWORD, void*, void*, void*, void*, void*)"
@@ -338,11 +337,12 @@ build do
 
               STARTF_USESTDHANDLES = 0x00000100
               WAIT_TIMEOUT = 0x00000102
-              STD_INPUT_HANDLE  = 0xFFFFFFF6
+              GENERIC_READ = 0x80000000
               GENERIC_WRITE = 0x40000000
               FILE_SHARE_READ = 0x00000001
               FILE_SHARE_WRITE = 0x00000002
               CREATE_ALWAYS = 2
+              OPEN_EXISTING = 3
               FILE_ATTRIBUTE_NORMAL = 0x80
               EXTENDED_STARTUPINFO_PRESENT = 0x00080000
               # ProcThreadAttributeValue(ProcThreadAttributeHandleList=13,
@@ -357,7 +357,7 @@ build do
               # carry the same problem down to gcc's grandchildren. Open a
               # fresh, explicitly inheritable file handle for the child's
               # stdout/stderr instead, sidestepping whatever's inherited.
-              def self.inheritable_file_handle(path)
+              def self.inheritable_handle(path, access, creation_disposition)
                 sa = SECURITY_ATTRIBUTES.malloc(Fiddle::RUBY_FREE)
                 sa.nLength = SECURITY_ATTRIBUTES.size
                 sa.lpSecurityDescriptor = nil
@@ -367,7 +367,23 @@ build do
                 path_buf = Fiddle::Pointer.malloc(path_wstr.bytesize, Fiddle::RUBY_FREE)
                 path_buf[0, path_wstr.bytesize] = path_wstr
 
-                CreateFileW(path_buf, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, sa, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nil)
+                CreateFileW(path_buf, access, FILE_SHARE_READ | FILE_SHARE_WRITE, sa, creation_disposition, FILE_ATTRIBUTE_NORMAL, nil)
+              end
+
+              def self.inheritable_file_handle(path)
+                inheritable_handle(path, GENERIC_WRITE, CREATE_ALWAYS)
+              end
+
+              # gcc/cc1/as never read from stdin during a compile, so rather
+              # than relying on GetStdHandle(STD_INPUT_HANDLE) - which, in a
+              # process spawned without a console or explicit stdin handle,
+              # can return NULL/invalid, and including a NULL/invalid handle
+              # in an explicit PROC_THREAD_ATTRIBUTE_HANDLE_LIST makes
+              # CreateProcessW fail the whole call outright with
+              # ERROR_INVALID_HANDLE (6) - open our own guaranteed-valid,
+              # explicitly inheritable handle to the NUL device instead.
+              def self.inheritable_null_read_handle
+                inheritable_handle("NUL", GENERIC_READ, OPEN_EXISTING)
               end
 
               # bInheritHandles=TRUE inherits *every* handle in this process
@@ -381,10 +397,10 @@ build do
               # default.
               def self.restricted_handle_list(handles)
                 # Every handle listed in PROC_THREAD_ATTRIBUTE_HANDLE_LIST
-                # must itself already be marked inheritable - GetStdHandle's
-                # return value isn't necessarily marked that way, unlike
-                # inheritable_file_handle's CreateFileW call, which already
-                # requests it via SECURITY_ATTRIBUTES.
+                # must itself already be marked inheritable. inheritable_handle
+                # already requests this via SECURITY_ATTRIBUTES, but mark it
+                # explicitly too, defensively, since CreateProcessW rejects
+                # the whole call outright if any listed handle isn't.
                 handles.each { |h| SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) }
 
                 size_buf = Fiddle::Pointer.malloc(Fiddle::SIZEOF_VOIDP, Fiddle::RUBY_FREE)
@@ -410,7 +426,7 @@ build do
 
               def self.run(command_line, out_path)
                 out_handle = inheritable_file_handle(out_path)
-                stdin_handle = GetStdHandle(STD_INPUT_HANDLE)
+                stdin_handle = inheritable_null_read_handle
                 attr_list = restricted_handle_list([stdin_handle, out_handle])
 
                 si = STARTUPINFOEXW.malloc(Fiddle::RUBY_FREE)
@@ -453,6 +469,7 @@ build do
                   DeleteProcThreadAttributeList(attr_list)
                   CloseHandle(pi.hProcess)
                   CloseHandle(pi.hThread)
+                  CloseHandle(stdin_handle)
                   CloseHandle(out_handle)
                   raise "Win32CreateProcess.run timed out after 60s and was terminated: \#{command_line}"
                 end
@@ -464,6 +481,7 @@ build do
                 DeleteProcThreadAttributeList(attr_list)
                 CloseHandle(pi.hProcess)
                 CloseHandle(pi.hThread)
+                CloseHandle(stdin_handle)
                 CloseHandle(out_handle)
 
                 exit_code
