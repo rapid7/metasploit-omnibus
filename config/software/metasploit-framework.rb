@@ -299,6 +299,13 @@ build do
           funcs = section.scan(/^\s*[0-9a-fA-F]+\s+[0-9a-fA-F]+\s+([A-Za-z_]\w*)\s*$/).flatten
           imports_by_dll[m[1]] = funcs
         end
+        puts "parsed import counts per DLL: #{imports_by_dll.transform_values(&:size).inspect}"
+        # TEMPORARY: dump a raw sample so the parsing regex above can be
+        # corrected directly against this objdump version's actual output
+        # format, in case the parsed counts above are suspiciously zero.
+        libisl_section = objdump_cmd.stdout.split(/(?=DLL Name:\s*\S+)/).find { |s| s.include?("libisl") }
+        puts "==== raw libisl import section sample ===="
+        puts libisl_section ? libisl_section[0, 1500] : "(no libisl section found)"
       rescue StandardError => e
         puts "==== cc1.exe PE import table diagnostic raised #{e.class}: #{e.message} ===="
       end
@@ -327,9 +334,9 @@ build do
           )
           exported = export_cmd.stdout.scan(/^\s*\[\s*\d+\]\s+([A-Za-z_]\w*)\s*$/).flatten
           missing = funcs.reject { |f| exported.include?(f) }
-          puts "#{dll} (#{dll_path}): #{funcs.size} imported, #{missing.size} NOT found in its export table: #{missing.inspect}" unless missing.empty?
+          puts "#{dll} (#{dll_path}): #{funcs.size} imported, #{exported.size} exported, #{missing.size} NOT found in its export table: #{missing.inspect}"
         end
-        puts "==== symbol diff complete (only DLLs with missing symbols are listed above) ===="
+        puts "==== symbol diff complete ===="
       rescue StandardError => e
         puts "==== symbol diff diagnostic raised #{e.class}: #{e.message} ===="
       end
