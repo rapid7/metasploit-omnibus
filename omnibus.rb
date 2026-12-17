@@ -39,7 +39,7 @@ use_git_caching false
 # Customize compiler bits
 # ------------------------------
 # solaris_compiler 'gcc'
-build_retries 5
+# build_retries 5
 # fetcher_read_timeout 120
 
 # Load additional software
