@@ -184,36 +184,71 @@ build do
       bundle_env[path_key] = "#{msys64_dir}/ucrt64/bin#{File::PATH_SEPARATOR}#{msys64_dir}/usr/bin#{File::PATH_SEPARATOR}#{bundle_env[path_key]}"
     end
 
+    # TEMPORARY diagnostic: every failing invocation of this exact full link
+    # command has been spawned from inside a ruby.exe process (extconf.rb,
+    # or the mkmf.rb patch below, both via Ruby's own system()/IO.popen);
+    # the one standalone invocation that succeeded was compile-only (-c, no
+    # link) and ran via Omnibus's own shellout (Mixlib::ShellOut), a
+    # completely different process-spawning mechanism. Isolate that
+    # variable directly: run the exact same full link command, from a
+    # scratch directory, via shellout instead of Ruby, to see whether the
+    # spawning mechanism itself is what matters.
+    block "Diagnostic: full link via Omnibus shellout instead of Ruby" do
+      scratch_dir = "#{install_dir}/embedded/_link_diag"
+      Dir.mkdir(scratch_dir) unless Dir.exist?(scratch_dir)
+      File.write("#{scratch_dir}/conftest.c", <<~C)
+        #include "ruby.h"
+
+        #include <winsock2.h>
+        #include <windows.h>
+        int main(int argc, char **argv)
+        {
+          return !!argv[argc];
+        }
+      C
+      ruby_inc = "#{install_dir}/embedded/include/ruby-#{ruby_abi_version}"
+      link_cmd = "gcc -o conftest.exe -I#{ruby_inc}/x64-mingw-ucrt -I#{ruby_inc}/ruby/backward -I#{ruby_inc} -I. " \
+        "-D_WIN32_WINNT=0x0600 -D__MINGW_USE_VC2005_COMPAT -D_FILE_OFFSET_BITS=64 -O3 -fstack-protector-strong conftest.c " \
+        "-L. -L#{install_dir}/embedded/lib -L. -pipe -s -fstack-protector-strong -lpthread -Wl,--no-as-needed " \
+        "-lx64-ucrt-ruby340 -lshell32 -lws2_32 -liphlpapi -limagehlp -lshlwapi -lbcrypt"
+      cmd = shellout(link_cmd, env: bundle_env, cwd: scratch_dir, returns: [0, 1])
+      puts "==== full link via Omnibus shellout ===="
+      puts "command: #{link_cmd}"
+      puts "exitstatus=#{cmd.exitstatus}"
+      puts "stdout: #{cmd.stdout.inspect}"
+      puts "stderr: #{cmd.stderr.inspect}"
+      puts "exe exists=#{File.exist?("#{scratch_dir}/conftest.exe")}"
+    end
   end
   # Across several Windows CI runs, bigdecimal (both the Ruby-bundled 4.0.1
   # and Gemfile.lock's pinned 4.1.1), json, byebug, and libyajl2 have each
   # independently been the first native extension to fail. bigdecimal/ffi/
   # json have failed in mkmf's own have_devel? compiler sanity check; byebug/
   # libyajl2 have gotten past that and failed instead in the real `make`
-  # compiling their C sources. Serializing both bundler's own gem-level
-  # installs and each gem's internal `make` (see bundle_env[MAKE] above) and
-  # retrying have_devel?'s post-link stat for up to 30s each ruled out
-  # parallel-compilation contention and a stat race as the cause - the link
-  # genuinely never produces a usable conftest.exe. Dump the real mkmf.log
-  # (its command/output never otherwise reach CI output) and a direct
-  # re-run of the exact failing link command captured via IO.popen (see
-  # the mkmf.rb patch below) to finally see gcc/ld's real diagnostic
-  # instead of guessing further.
+  # compiling their C sources. Parallel-compilation contention and a stat
+  # race on the linked conftest.exe have both been ruled out, and a `gcc -v`
+  # re-run of the exact failing link shows cc1.exe piping into as.exe,
+  # as.exe printing its version banner, then the whole pipeline silently
+  # exiting 1 with no error (stripping -pipe doesn't change that either).
+  # Every one of those observations has come from a command spawned inside
+  # a ruby.exe process; the shellout-based diagnostic above tests whether
+  # that's what actually matters, since the only standalone invocation that
+  # has succeeded so far ran via Omnibus's own shellout instead.
   block "bundle install, dumping mkmf.log on failure" do
     if windows?
       # mkmf's compiler sanity check (have_devel?) links a tiny conftest.exe
-      # via gcc, then checks File.executable? on it. Retrying that stat for
-      # up to 30s never found the file executable even once, ruling out a
-      # transient race - the link is genuinely never producing a usable
-      # conftest.exe. mkmf.log never shows a real compiler error for this
-      # because xsystem's non-:werror path (what try_do uses) runs the
-      # command via a bare `system(env, *command)` and never captures its
-      # output anywhere - "no error shown" never meant "no error happened".
-      # Patch the embedded Ruby's actual mkmf.rb (rather than loading a
-      # patch via RUBYOPT, which Bundler/RubyGems strips before spawning
-      # extconf.rb subprocesses) to, only when try_link0 fails, redo the
-      # exact same link command through IO.popen with stderr merged so we
-      # finally see what gcc/ld actually say.
+      # via gcc, then checks File.executable? on it. have_devel? comes back
+      # false every time this gets hit, but not because of a race (retrying
+      # the stat for 30s never once found the file) or a real compiler
+      # error (a `gcc -v` re-run shows cc1.exe piping into as.exe, as.exe
+      # printing its version banner, then the whole pipeline silently
+      # exiting 1 with no error - and stripping -pipe doesn't change that).
+      # Every failing invocation observed so far has been spawned from
+      # inside a ruby.exe process (via Ruby's own system()/IO.popen); see
+      # the shellout-based diagnostic above testing whether that's what
+      # actually matters. Patch the embedded Ruby's actual mkmf.rb (rather
+      # than loading a patch via RUBYOPT, which Bundler/RubyGems strips
+      # before spawning extconf.rb subprocesses) to log each failure.
       mkmf_path = "#{install_dir}/embedded/lib/ruby/#{ruby_abi_version}/mkmf.rb"
       patch_marker = "try_link0_without_diag"
       unless File.read(mkmf_path).include?(patch_marker)
@@ -229,28 +264,8 @@ build do
 
                 exe = CONFTEST + $EXEEXT
                 log = File.open(#{"#{install_dir}/embedded/_mkmf_link_diag.log".inspect}, "a")
-                log.puts("\#{Time.now} pid=\#{Process.pid} try_link0 failed; exe exists=\#{File.exist?(exe)} executable=\#{File.executable?(exe)}")
-                begin
-                  create_tmpsrc(src, &b)
-                  env, cmd = expand_command(link_command(ldflags, opt))
-                  log.puts("\#{Time.now} cmd=\#{cmd.inspect}")
-
-                  verbose_cmd = cmd.sub("gcc ", "gcc -v ")
-                  verbose_out = IO.popen(env, verbose_cmd, err: [:child, :out], &:read)
-                  log.puts("\#{Time.now} -v re-run: status=\#{$?.inspect}")
-                  log.puts("\#{Time.now} -v output=\#{verbose_out.inspect}")
-                  log.puts("\#{Time.now} exe exists after -v re-run=\#{File.exist?(exe)} executable=\#{File.executable?(exe)}")
-                  MakeMakefile.rm_f(exe)
-
-                  nopipe_cmd = cmd.gsub(/-pipe\s*/, "")
-                  nopipe_out = IO.popen(env, nopipe_cmd, err: [:child, :out], &:read)
-                  log.puts("\#{Time.now} no-pipe re-run: status=\#{$?.inspect} output=\#{nopipe_out.inspect}")
-                  log.puts("\#{Time.now} exe exists after no-pipe re-run=\#{File.exist?(exe)} executable=\#{File.executable?(exe)}")
-                rescue StandardError => e
-                  log.puts("\#{Time.now} direct re-run raised \#{e.class}: \#{e.message}\\n\#{e.backtrace&.first(5)&.join("\\n")}")
-                ensure
-                  log.close
-                end
+                log.puts("\#{Time.now} pid=\#{Process.pid} try_link0 failed for \#{Dir.pwd}; exe exists=\#{File.exist?(exe)}")
+                log.close
                 result
               end
             end
