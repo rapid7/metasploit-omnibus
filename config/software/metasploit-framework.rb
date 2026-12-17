@@ -190,42 +190,32 @@ build do
   # independently been the first native extension to fail. bigdecimal/ffi/
   # json have failed in mkmf's own have_devel? compiler sanity check; byebug/
   # libyajl2 have gotten past that and failed instead in the real `make`
-  # compiling their C sources, with make reporting "Error 1" on some of the
-  # parallel compiles and zero gcc diagnostic output in between - the same
-  # "command silently didn't produce its output" signature either way. Both
-  # point at something losing a race under Windows CI's concurrent
-  # compilation rather than a deterministic bug in any one gem's extconf.rb
-  # or C sources (a standalone direct-gcc compile of bigdecimal's exact
-  # failed check succeeds every time). Serialize both bundler's own
-  # gem-level installs and each gem's internal `make` (see bundle_env[MAKE]
-  # above) on Windows to remove parallel compilation as a variable, and dump
-  # the real mkmf.log on failure (its command/output never otherwise reach
-  # CI output) instead of guessing further.
+  # compiling their C sources. Serializing both bundler's own gem-level
+  # installs and each gem's internal `make` (see bundle_env[MAKE] above) and
+  # retrying have_devel?'s post-link stat for up to 30s each ruled out
+  # parallel-compilation contention and a stat race as the cause - the link
+  # genuinely never produces a usable conftest.exe. Dump the real mkmf.log
+  # (its command/output never otherwise reach CI output) and a direct
+  # re-run of the exact failing link command captured via IO.popen (see
+  # the mkmf.rb patch below) to finally see gcc/ld's real diagnostic
+  # instead of guessing further.
   block "bundle install, dumping mkmf.log on failure" do
     if windows?
       # mkmf's compiler sanity check (have_devel?) links a tiny conftest.exe
-      # via gcc, then immediately calls File.executable? on it. mkmf.log from
-      # a failed build shows gcc/ld producing no error output at all for
-      # this check, yet have_devel? still comes back false - so the stat
-      # right after linking is losing a race, not a real compiler failure.
-      # This still happens even with bundle install and make both fully
-      # serialized (single gem, no concurrency at all), and the whole
-      # extconf.rb process exits within ~1s of starting, ruling out resource
-      # contention and a slow sustained race. The remaining candidate is
-      # Windows giving first-ever-execution of a freshly extracted .exe
-      # (SmartScreen/reputation lookup, not real-time AV) extra startup
-      # latency - which would explain why whichever gem's extconf.rb happens
-      # to be the *first* in the process to invoke gcc/ld is the one that
-      # intermittently loses this race (bigdecimal/json/byebug/ffi/libyajl2
-      # have each independently been first across different runs), while
-      # later gems in the same job succeed. Patch the embedded Ruby's actual
-      # mkmf.rb (rather than loading a patch via RUBYOPT, which Bundler/
-      # RubyGems strips before spawning extconf.rb subprocesses) to retry
-      # the stat for up to 30s, logging every attempt to a fixed path so we
-      # can see whether/how long this actually takes regardless of whether
-      # the overall gem install ends up succeeding or failing.
+      # via gcc, then checks File.executable? on it. Retrying that stat for
+      # up to 30s never found the file executable even once, ruling out a
+      # transient race - the link is genuinely never producing a usable
+      # conftest.exe. mkmf.log never shows a real compiler error for this
+      # because xsystem's non-:werror path (what try_do uses) runs the
+      # command via a bare `system(env, *command)` and never captures its
+      # output anywhere - "no error shown" never meant "no error happened".
+      # Patch the embedded Ruby's actual mkmf.rb (rather than loading a
+      # patch via RUBYOPT, which Bundler/RubyGems strips before spawning
+      # extconf.rb subprocesses) to, only when try_link0 fails, redo the
+      # exact same link command through IO.popen with stderr merged so we
+      # finally see what gcc/ld actually say.
       mkmf_path = "#{install_dir}/embedded/lib/ruby/#{ruby_abi_version}/mkmf.rb"
-      patch_marker = "try_link0_without_stat_retry"
+      patch_marker = "try_link0_without_diag"
       unless File.read(mkmf_path).include?(patch_marker)
         File.open(mkmf_path, "a") do |f|
           f.write(<<~RUBY)
@@ -233,23 +223,25 @@ build do
             module MakeMakefile
               alias_method :#{patch_marker}, :try_link0
 
-              def try_link0(*args, **kwargs, &block)
-                result = #{patch_marker}(*args, **kwargs, &block)
+              def try_link0(src, opt = "", ldflags: "", **kwargs, &b)
+                result = #{patch_marker}(src, opt, ldflags: ldflags, **kwargs, &b)
                 return result if result
 
                 exe = CONFTEST + $EXEEXT
-                log = File.open(#{"#{install_dir}/embedded/_mkmf_stat_retry.log".inspect}, "a")
-                log.puts("\#{Time.now} pid=\#{Process.pid} retrying stat on \#{exe.inspect} after try_link0 returned falsy")
-                60.times do |i|
-                  sleep 0.5
-                  if File.executable?(exe)
-                    log.puts("\#{Time.now} pid=\#{Process.pid} stat succeeded on attempt \#{i + 1}")
-                    log.close
-                    return exe
-                  end
+                log = File.open(#{"#{install_dir}/embedded/_mkmf_link_diag.log".inspect}, "a")
+                log.puts("\#{Time.now} pid=\#{Process.pid} try_link0 failed; exe exists=\#{File.exist?(exe)} executable=\#{File.executable?(exe)}")
+                begin
+                  create_tmpsrc(src, &b)
+                  env, cmd = expand_command(link_command(ldflags, opt))
+                  output = IO.popen(env, cmd, err: [:child, :out], &:read)
+                  status = $?
+                  log.puts("\#{Time.now} direct re-run: exitstatus=\#{status.exitstatus} output=\#{output.inspect}")
+                  log.puts("\#{Time.now} exe exists after re-run=\#{File.exist?(exe)} executable=\#{File.executable?(exe)}")
+                rescue StandardError => e
+                  log.puts("\#{Time.now} direct re-run raised \#{e.class}: \#{e.message}")
+                ensure
+                  log.close
                 end
-                log.puts("\#{Time.now} pid=\#{Process.pid} gave up after 60 attempts")
-                log.close
                 result
               end
             end
@@ -263,10 +255,10 @@ build do
     cmd = shellout("#{bundle_bin} install --jobs=#{bundle_jobs} --verbose", env: bundle_env, returns: [0, 5])
     puts cmd.stdout
     puts cmd.stderr
-    stat_retry_log = "#{install_dir}/embedded/_mkmf_stat_retry.log"
-    if File.exist?(stat_retry_log)
-      puts "==== #{stat_retry_log} ===="
-      puts File.read(stat_retry_log)
+    link_diag_log = "#{install_dir}/embedded/_mkmf_link_diag.log"
+    if File.exist?(link_diag_log)
+      puts "==== #{link_diag_log} ===="
+      puts File.read(link_diag_log)
     end
     if cmd.exitstatus != 0
       Dir.glob("#{install_dir}/embedded/lib/ruby/gems/*/extensions/*/*/*/mkmf.log").each do |mkmf_log|
