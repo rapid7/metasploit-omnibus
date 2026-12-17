@@ -39,7 +39,11 @@ use_git_caching false
 # Customize compiler bits
 # ------------------------------
 # solaris_compiler 'gcc'
-build_retries 5
+# build_retries 5 uses an exponential backoff (5s, 10s, 20s, 40s...) that
+# burns through most of a 180-minute job timeout sleeping rather than
+# actually retrying - keep disabled while iterating on the Windows
+# toolchain fix; re-enable before merging.
+# build_retries 5
 # fetcher_read_timeout 120
 
 # Load additional software

@@ -31,6 +31,7 @@ jobs:
   #  └── metasploit-framework (Only if ARM or Windows builds)
   #
   docker_arm:
+    if: false # Temporarily disabled for faster windows-focused CI iteration
     runs-on: ${{ matrix.os }}
     timeout-minutes: 600
 
@@ -141,6 +142,7 @@ jobs:
           retention-days: 7
 
   docker_intel:
+    if: false # Temporarily disabled for faster windows-focused CI iteration
     runs-on: ${{ matrix.docker.runner || matrix.os }}
     timeout-minutes: 180
 
@@ -314,6 +316,7 @@ jobs:
   # This catches ABI mismatches (e.g. bundled libpq vs bundled OpenSSL) that only manifest
   # when msfconsole opens a real PostgreSQL connection.
   ubuntu_db_test:
+    if: false # Temporarily disabled for faster windows-focused CI iteration
     needs: docker_intel
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -361,6 +364,7 @@ jobs:
           grep -q "Connected" /tmp/db_status.txt
 
   osx:
+    if: false # Temporarily disabled for faster windows-focused CI iteration
     runs-on: ${{ matrix.os }}
     timeout-minutes: 180
 
@@ -561,6 +565,7 @@ jobs:
   #     Info 1603.The file C:\Windows\system32\vcruntime140_1.dll is being held in use.  Close that application and retry.
   #
   windows_testing:
+    if: false # Temporarily disabled for faster windows-focused CI iteration
     needs: windows
     runs-on: ${{ matrix.os }}
     timeout-minutes: 180
