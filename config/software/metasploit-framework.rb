@@ -184,6 +184,34 @@ build do
       bundle_env[path_key] = "#{msys64_dir}/ucrt64/bin#{File::PATH_SEPARATOR}#{msys64_dir}/usr/bin#{File::PATH_SEPARATOR}#{bundle_env[path_key]}"
     end
 
+    # TEMPORARY diagnostic: the real build's gcc->cc1 handoff fails
+    # silently, four process generations deep from this Omnibus-driving
+    # Ruby (this process -> embedded "bundle install" -> extconf.rb's own
+    # ruby.exe -> gcc.exe -> cc1.exe). Compile the exact same gcc/cc1,
+    # with -v, directly from *this* process via shellout - two
+    # generations shallower (this process -> gcc.exe -> cc1.exe), using
+    # the exact same gcc.exe/cc1.exe binaries the real build uses. If
+    # this succeeds while the real nested case keeps failing, that
+    # points at process-tree depth/handle inheritance specifically; if
+    # it ALSO fails, the problem is with the gcc/cc1 toolchain or this
+    # runner's environment itself, unrelated to nesting depth.
+    begin
+      gcc_diag_dir = "#{install_dir}/_gcc_standalone_diag"
+      FileUtils.mkdir_p(gcc_diag_dir)
+      File.write("#{gcc_diag_dir}/conftest.c", "int main(void) { return 0; }\n")
+      gcc_diag_cmd = shellout(
+        "#{msys64_dir}/ucrt64/bin/gcc.exe -v -save-temps=obj -o conftest.exe conftest.c",
+        cwd: gcc_diag_dir,
+        returns: (0..255).to_a
+      )
+      puts "==== standalone gcc/cc1 diagnostic (outer Ruby, shellout) ===="
+      puts "exitstatus=#{gcc_diag_cmd.exitstatus}"
+      puts gcc_diag_cmd.stdout
+      puts gcc_diag_cmd.stderr
+      puts "conftest.exe exists? #{File.exist?("#{gcc_diag_dir}/conftest.exe")}"
+    rescue StandardError => e
+      puts "==== standalone gcc/cc1 diagnostic raised #{e.class}: #{e.message} ===="
+    end
   end
   # gcc's cc1->as handoff breaks silently (exit 1, zero diagnostic output)
   # whenever the *process that spawns gcc* was itself spawned with a
