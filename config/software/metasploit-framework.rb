@@ -213,6 +213,37 @@ build do
       rescue StandardError => e
         puts "==== standalone gcc/cc1 diagnostic raised #{e.class}: #{e.message} ===="
       end
+
+      # TEMPORARY diagnostic: that standalone test above still failed -
+      # gcc itself never printed any error, just silence after invoking
+      # cc1.exe for the preprocess step. That's consistent with cc1.exe
+      # actually starting and then dying (crash/access-denied/killed)
+      # without gcc being able to report why, rather than gcc failing to
+      # spawn it at all. Invoke cc1.exe *directly*, bypassing gcc's own
+      # wrapper entirely, to capture cc1's own real exit status/output
+      # instead of only ever seeing gcc's generic "exit 1".
+      begin
+        cc1_path_cmd = shellout(
+          "#{msys64_dir}/ucrt64/bin/gcc.exe -print-prog-name=cc1",
+          cwd: gcc_diag_dir,
+          returns: (0..255).to_a
+        )
+        cc1_path = cc1_path_cmd.stdout.strip
+        puts "==== cc1.exe direct invocation diagnostic ===="
+        puts "cc1_path=#{cc1_path.inspect}, exists=#{File.exist?(cc1_path)}"
+
+        cc1_cmd = shellout(
+          "\"#{cc1_path}\" -E -quiet -D_REENTRANT conftest.c -o conftest_direct.i",
+          cwd: gcc_diag_dir,
+          returns: (0..255).to_a
+        )
+        puts "cc1 exitstatus=#{cc1_cmd.exitstatus}"
+        puts "cc1 stdout=#{cc1_cmd.stdout.inspect}"
+        puts "cc1 stderr=#{cc1_cmd.stderr.inspect}"
+        puts "conftest_direct.i exists? #{File.exist?("#{gcc_diag_dir}/conftest_direct.i")}"
+      rescue StandardError => e
+        puts "==== cc1.exe direct invocation diagnostic raised #{e.class}: #{e.message} ===="
+      end
     end
   end
   # gcc's cc1->as handoff breaks silently (exit 1, zero diagnostic output)
