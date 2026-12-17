@@ -207,17 +207,23 @@ build do
       # via gcc, then immediately calls File.executable? on it. mkmf.log from
       # a failed build shows gcc/ld producing no error output at all for
       # this check, yet have_devel? still comes back false - so the stat
-      # right after linking is losing a race against something (antivirus,
-      # or gcc's own collect2/ld sub-process not having fully flushed the
-      # file to disk yet), not a real compiler failure. Once have_devel? is
-      # false it's memoized for the rest of that ruby.exe process, so
-      # whichever gem's extconf.rb happens to run first and hit the race is
-      # the one that fails - matching bigdecimal/json/byebug/ffi/libyajl2
-      # each independently being first across different runs. Patch the
-      # embedded Ruby's actual mkmf.rb (rather than loading a patch via
-      # RUBYOPT, which Bundler/RubyGems strips before spawning extconf.rb
-      # subprocesses) to retry the stat briefly before giving up, regardless
-      # of what's actually causing it to be transient.
+      # right after linking is losing a race, not a real compiler failure.
+      # This still happens even with bundle install and make both fully
+      # serialized (single gem, no concurrency at all), and the whole
+      # extconf.rb process exits within ~1s of starting, ruling out resource
+      # contention and a slow sustained race. The remaining candidate is
+      # Windows giving first-ever-execution of a freshly extracted .exe
+      # (SmartScreen/reputation lookup, not real-time AV) extra startup
+      # latency - which would explain why whichever gem's extconf.rb happens
+      # to be the *first* in the process to invoke gcc/ld is the one that
+      # intermittently loses this race (bigdecimal/json/byebug/ffi/libyajl2
+      # have each independently been first across different runs), while
+      # later gems in the same job succeed. Patch the embedded Ruby's actual
+      # mkmf.rb (rather than loading a patch via RUBYOPT, which Bundler/
+      # RubyGems strips before spawning extconf.rb subprocesses) to retry
+      # the stat for up to 30s, logging every attempt to a fixed path so we
+      # can see whether/how long this actually takes regardless of whether
+      # the overall gem install ends up succeeding or failing.
       mkmf_path = "#{install_dir}/embedded/lib/ruby/#{ruby_abi_version}/mkmf.rb"
       patch_marker = "try_link0_without_stat_retry"
       unless File.read(mkmf_path).include?(patch_marker)
@@ -232,10 +238,18 @@ build do
                 return result if result
 
                 exe = CONFTEST + $EXEEXT
-                5.times do
-                  sleep 0.2
-                  return exe if File.executable?(exe)
+                log = File.open(#{"#{install_dir}/embedded/_mkmf_stat_retry.log".inspect}, "a")
+                log.puts("\#{Time.now} pid=\#{Process.pid} retrying stat on \#{exe.inspect} after try_link0 returned falsy")
+                60.times do |i|
+                  sleep 0.5
+                  if File.executable?(exe)
+                    log.puts("\#{Time.now} pid=\#{Process.pid} stat succeeded on attempt \#{i + 1}")
+                    log.close
+                    return exe
+                  end
                 end
+                log.puts("\#{Time.now} pid=\#{Process.pid} gave up after 60 attempts")
+                log.close
                 result
               end
             end
@@ -249,6 +263,11 @@ build do
     cmd = shellout("#{bundle_bin} install --jobs=#{bundle_jobs} --verbose", env: bundle_env, returns: [0, 5])
     puts cmd.stdout
     puts cmd.stderr
+    stat_retry_log = "#{install_dir}/embedded/_mkmf_stat_retry.log"
+    if File.exist?(stat_retry_log)
+      puts "==== #{stat_retry_log} ===="
+      puts File.read(stat_retry_log)
+    end
     if cmd.exitstatus != 0
       Dir.glob("#{install_dir}/embedded/lib/ruby/gems/*/extensions/*/*/*/mkmf.log").each do |mkmf_log|
         puts "==== #{mkmf_log} ===="
