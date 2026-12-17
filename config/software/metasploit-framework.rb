@@ -193,62 +193,18 @@ build do
   # via Ruby's own system()/IO.popen (what mkmf's xsystem uses) - with a
   # clean, silent exit(1) and zero output, after a `gcc -v` trace shows
   # cc1.exe piping into as.exe, as.exe printing its version banner, then
-  # nothing. Ruby's Process.spawn/system/IO.popen have closed non-stdio
-  # handles by default (close_others: true) since Ruby 2.0, which breaks
-  # gcc's own handle-based orchestration of its cc1/as/collect2/ld
-  # sub-processes on Windows. Patch mkmf's xsystem to pass
-  # close_others: false, so every compiler invocation it makes preserves
-  # the handle inheritance gcc needs internally.
+  # nothing. Neither close_others: false nor explicit stdio redirection on
+  # Ruby's own system() call changed that. See ruby-windows-devkit.rb for
+  # the current attempt: pinning back to an older gcc/binutils pairing, to
+  # test whether this is a regression in the current toolchain snapshot.
+  # Dump the real mkmf.log on failure - its command/output never otherwise
+  # reach CI output.
   block "bundle install, dumping mkmf.log on failure" do
-    if windows?
-      mkmf_path = "#{install_dir}/embedded/lib/ruby/#{ruby_abi_version}/mkmf.rb"
-      patch_marker = "xsystem_without_close_others_fix"
-      unless File.read(mkmf_path).include?(patch_marker)
-        File.open(mkmf_path, "a") do |f|
-          f.write(<<~RUBY)
-
-            module MakeMakefile
-              alias_method :#{patch_marker}, :xsystem
-
-              def xsystem(command, werror: false)
-                env, command = expand_command(command)
-                Logging::open do
-                  puts [env_quote(env), command.quote].join(' ')
-                  if werror
-                    result = nil
-                    Logging.postpone do |log|
-                      output = IO.popen(env, command, close_others: false, &:read)
-                      result = ($?.success? and File.zero?(log.path))
-                      output
-                    end
-                    result
-                  else
-                    redirect_log = #{"#{install_dir}/embedded/_xsystem_redirect.log".inspect}
-                    result = system(env, *command, out: redirect_log, err: redirect_log, close_others: false)
-                    File.open(#{"#{install_dir}/embedded/_mkmf_xsystem.log".inspect}, "a") do |f|
-                      f.puts("\#{Time.now} pid=\#{Process.pid} result=\#{result.inspect} status=\#{$?.inspect}")
-                      f.puts(File.exist?(redirect_log) ? File.read(redirect_log) : "(no redirect log)")
-                    end
-                    result
-                  end
-                end
-              end
-            end
-          RUBY
-        end
-      end
-    end
-
     bundle_bin = embedded_bin("bundle")
     bundle_jobs = windows? ? 1 : 4
     cmd = shellout("#{bundle_bin} install --jobs=#{bundle_jobs} --verbose", env: bundle_env, returns: [0, 5])
     puts cmd.stdout
     puts cmd.stderr
-    xsystem_log = "#{install_dir}/embedded/_mkmf_xsystem.log"
-    if File.exist?(xsystem_log)
-      puts "==== #{xsystem_log} ===="
-      puts File.read(xsystem_log)
-    end
     if cmd.exitstatus != 0
       Dir.glob("#{install_dir}/embedded/lib/ruby/gems/*/extensions/*/*/*/mkmf.log").each do |mkmf_log|
         puts "==== #{mkmf_log} ===="
