@@ -274,7 +274,10 @@ build do
         puts "==== #{mkmf_log} ===="
         puts File.read(mkmf_log)
       end
-      raise "bundle install failed with exit status #{cmd.exitstatus}"
+      # Raise Omnibus's own CommandFailed, not a plain RuntimeError - Config.build_retries'
+      # with_retries only rescues CommandFailed/CommandTimeout, so a bare raise here
+      # silently bypassed retries entirely regardless of the configured count.
+      raise Omnibus::CommandFailed.new(cmd)
     end
   end
 
