@@ -290,22 +290,18 @@ build do
         end
 
         # Split the import table into one chunk per "DLL Name:" section, and
-        # pull out the function names listed under each (objdump -p's
-        # "Hint/Ord Member-Name" table rows: address, hint/ord number, name).
+        # pull out the function names listed under each. Real row format
+        # (confirmed from a raw sample, this objdump version):
+        #   027244c8  <none>  0008  isl_aff_add_coefficient_si
+        # i.e. vma(hex), ordinal(hex OR literal "<none>"), hint(hex), name.
         imports_by_dll = {}
         objdump_cmd.stdout.split(/(?=DLL Name:\s*\S+)/).each do |section|
           m = section.match(/DLL Name:\s*(\S+)/)
           next unless m
-          funcs = section.scan(/^\s*[0-9a-fA-F]+\s+[0-9a-fA-F]+\s+([A-Za-z_]\w*)\s*$/).flatten
+          funcs = section.scan(/^\s*[0-9a-fA-F]+\s+\S+\s+[0-9a-fA-F]+\s+([A-Za-z_][\w.]*)\s*$/).flatten
           imports_by_dll[m[1]] = funcs
         end
         puts "parsed import counts per DLL: #{imports_by_dll.transform_values(&:size).inspect}"
-        # TEMPORARY: dump a raw sample so the parsing regex above can be
-        # corrected directly against this objdump version's actual output
-        # format, in case the parsed counts above are suspiciously zero.
-        libisl_section = objdump_cmd.stdout.split(/(?=DLL Name:\s*\S+)/).find { |s| s.include?("libisl") }
-        puts "==== raw libisl import section sample ===="
-        puts libisl_section ? libisl_section[0, 1500] : "(no libisl section found)"
       rescue StandardError => e
         puts "==== cc1.exe PE import table diagnostic raised #{e.class}: #{e.message} ===="
       end
@@ -318,6 +314,7 @@ build do
       # list is the precise cause of STATUS_ENTRYPOINT_NOT_FOUND.
       begin
         search_dirs = [cc1_dir, "#{msys64_dir}/ucrt64/bin", "#{msys64_dir}/usr/bin"].compact
+        dumped_raw_sample = false
         (imports_by_dll || {}).each do |dll, funcs|
           next if funcs.empty?
           dll_path = search_dirs.map { |d| File.join(d, dll) }.find { |p| File.exist?(p) }
@@ -333,6 +330,18 @@ build do
             returns: (0..255).to_a
           )
           exported = export_cmd.stdout.scan(/^\s*\[\s*\d+\]\s+([A-Za-z_]\w*)\s*$/).flatten
+
+          # TEMPORARY: dump a raw sample of the first DLL's export table
+          # text once, so the export-parsing regex above can be corrected
+          # directly if the real format doesn't match what's assumed here,
+          # the same way the import-table regex needed fixing.
+          unless dumped_raw_sample
+            idx = export_cmd.stdout.index(/Export Table|\[Ordinal/i)
+            puts "==== raw #{dll} export section sample ===="
+            puts idx ? export_cmd.stdout[idx, 1500] : export_cmd.stdout[0, 1500]
+            dumped_raw_sample = true
+          end
+
           missing = funcs.reject { |f| exported.include?(f) }
           puts "#{dll} (#{dll_path}): #{funcs.size} imported, #{exported.size} exported, #{missing.size} NOT found in its export table: #{missing.inspect}"
         end
