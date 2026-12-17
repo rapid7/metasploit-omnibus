@@ -231,25 +231,21 @@ build do
                 log = File.open(#{"#{install_dir}/embedded/_mkmf_link_diag.log".inspect}, "a")
                 log.puts("\#{Time.now} pid=\#{Process.pid} try_link0 failed; exe exists=\#{File.exist?(exe)} executable=\#{File.executable?(exe)}")
                 begin
-                  gcc = RbConfig::CONFIG["CC"]
-                  ver_out = IO.popen([gcc, "--version"], err: [:child, :out], &:read)
-                  log.puts("\#{Time.now} sanity `\#{gcc} --version` status=\#{$?.inspect} output=\#{ver_out.inspect}")
-
                   create_tmpsrc(src, &b)
-                  log.puts("\#{Time.now} wrote \#{conftest_source} exists=\#{File.exist?(conftest_source)} size=\#{File.exist?(conftest_source) ? File.size(conftest_source) : nil} content=\#{File.exist?(conftest_source) ? File.read(conftest_source).inspect : nil}")
-
                   env, cmd = expand_command(link_command(ldflags, opt))
                   log.puts("\#{Time.now} cmd=\#{cmd.inspect}")
-                  log.puts("\#{Time.now} cwd=\#{Dir.pwd} libruby=\#{Dir.glob(#{"#{install_dir}/embedded/lib/*ruby*".inspect}).inspect}")
 
-                  output = IO.popen(env, cmd, err: [:child, :out], &:read)
-                  log.puts("\#{Time.now} direct re-run (string cmd): status=\#{$?.inspect} output=\#{output.inspect}")
-                  log.puts("\#{Time.now} exe exists after string re-run=\#{File.exist?(exe)} executable=\#{File.executable?(exe)}")
+                  verbose_cmd = cmd.sub("gcc ", "gcc -v ")
+                  verbose_out = IO.popen(env, verbose_cmd, err: [:child, :out], &:read)
+                  log.puts("\#{Time.now} -v re-run: status=\#{$?.inspect}")
+                  log.puts("\#{Time.now} -v output=\#{verbose_out.inspect}")
+                  log.puts("\#{Time.now} exe exists after -v re-run=\#{File.exist?(exe)} executable=\#{File.executable?(exe)}")
+                  MakeMakefile.rm_f(exe)
 
-                  argv = cmd.split(" ")
-                  output2 = IO.popen(env, argv, err: [:child, :out], &:read)
-                  log.puts("\#{Time.now} direct re-run (argv array): status=\#{$?.inspect} output=\#{output2.inspect}")
-                  log.puts("\#{Time.now} exe exists after argv re-run=\#{File.exist?(exe)} executable=\#{File.executable?(exe)}")
+                  nopipe_cmd = cmd.gsub(/-pipe\s*/, "")
+                  nopipe_out = IO.popen(env, nopipe_cmd, err: [:child, :out], &:read)
+                  log.puts("\#{Time.now} no-pipe re-run: status=\#{$?.inspect} output=\#{nopipe_out.inspect}")
+                  log.puts("\#{Time.now} exe exists after no-pipe re-run=\#{File.exist?(exe)} executable=\#{File.executable?(exe)}")
                 rescue StandardError => e
                   log.puts("\#{Time.now} direct re-run raised \#{e.class}: \#{e.message}\\n\#{e.backtrace&.first(5)&.join("\\n")}")
                 ensure
