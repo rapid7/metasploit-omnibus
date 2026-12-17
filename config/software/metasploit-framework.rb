@@ -196,6 +196,25 @@ build do
     # it ALSO fails, the problem is with the gcc/cc1 toolchain or this
     # runner's environment itself, unrelated to nesting depth.
     block "standalone gcc/cc1 diagnostic" do
+      # cc1 exitstatus=-1073741511 (0xC0000139, STATUS_ENTRYPOINT_NOT_FOUND)
+      # from the previous run means a DLL *was* found and loaded, but it's
+      # the wrong version - missing an expected exported function. cc1.exe
+      # lives in ucrt64/bin/../lib/gcc/.../16.2.0/, a *different* directory
+      # from its own runtime DLLs (which live in ucrt64/bin, alongside
+      # gcc.exe itself - exactly why gcc.exe is immune to this and cc1.exe
+      # isn't: gcc.exe's dependencies are always found via "search the
+      # executable's own directory first", cc1.exe's aren't). The previous
+      # diagnostic run never set PATH at all, so DLL resolution fell
+      # through to whatever's on this runner's ambient PATH by default
+      # (e.g. Git for Windows' own bundled ucrt64/bin, also on PATH) -
+      # quite possibly a *different, incompatible* copy of the same-named
+      # DLL, not actually "this toolchain is broken" in general. Retry
+      # with the exact same PATH construction the real bundle_env uses
+      # before drawing further conclusions.
+      diag_env = {
+        "PATH" => "#{msys64_dir}/ucrt64/bin#{File::PATH_SEPARATOR}#{msys64_dir}/usr/bin#{File::PATH_SEPARATOR}#{ENV['PATH']}",
+      }
+
       begin
         gcc_diag_dir = "#{install_dir}/_gcc_standalone_diag"
         FileUtils.mkdir_p(gcc_diag_dir)
@@ -203,9 +222,10 @@ build do
         gcc_diag_cmd = shellout(
           "#{msys64_dir}/ucrt64/bin/gcc.exe -v -save-temps=obj -o conftest.exe conftest.c",
           cwd: gcc_diag_dir,
+          env: diag_env,
           returns: (0..255).to_a
         )
-        puts "==== standalone gcc/cc1 diagnostic (outer Ruby, shellout) ===="
+        puts "==== standalone gcc/cc1 diagnostic, correct PATH (outer Ruby, shellout) ===="
         puts "exitstatus=#{gcc_diag_cmd.exitstatus}"
         puts gcc_diag_cmd.stdout
         puts gcc_diag_cmd.stderr
@@ -214,27 +234,25 @@ build do
         puts "==== standalone gcc/cc1 diagnostic raised #{e.class}: #{e.message} ===="
       end
 
-      # TEMPORARY diagnostic: that standalone test above still failed -
-      # gcc itself never printed any error, just silence after invoking
-      # cc1.exe for the preprocess step. That's consistent with cc1.exe
-      # actually starting and then dying (crash/access-denied/killed)
-      # without gcc being able to report why, rather than gcc failing to
-      # spawn it at all. Invoke cc1.exe *directly*, bypassing gcc's own
-      # wrapper entirely, to capture cc1's own real exit status/output
-      # instead of only ever seeing gcc's generic "exit 1".
+      # TEMPORARY diagnostic: invoke cc1.exe directly, bypassing gcc's own
+      # wrapper entirely, with the same corrected PATH, to capture cc1's
+      # own real exit status/output instead of only ever seeing gcc's
+      # generic "exit 1".
       begin
         cc1_path_cmd = shellout(
           "#{msys64_dir}/ucrt64/bin/gcc.exe -print-prog-name=cc1",
           cwd: gcc_diag_dir,
+          env: diag_env,
           returns: (0..255).to_a
         )
         cc1_path = cc1_path_cmd.stdout.strip
-        puts "==== cc1.exe direct invocation diagnostic ===="
+        puts "==== cc1.exe direct invocation diagnostic, correct PATH ===="
         puts "cc1_path=#{cc1_path.inspect}, exists=#{File.exist?(cc1_path)}"
 
         cc1_cmd = shellout(
           "\"#{cc1_path}\" -E -quiet -D_REENTRANT conftest.c -o conftest_direct.i",
           cwd: gcc_diag_dir,
+          env: diag_env,
           returns: (0..255).to_a
         )
         puts "cc1 exitstatus=#{cc1_cmd.exitstatus}"
