@@ -217,9 +217,9 @@ build do
             # #{open3_marker}
             class << Open3
               alias_method :popen_run_without_close_others_fix, :popen_run
-              def popen_run(cmd, opts, child_io, parent_io)
+              def popen_run(cmd, opts, child_io, parent_io, &block)
                 opts[:close_others] = false unless opts.key?(:close_others)
-                popen_run_without_close_others_fix(cmd, opts, child_io, parent_io)
+                popen_run_without_close_others_fix(cmd, opts, child_io, parent_io, &block)
               end
             end
           RUBY
