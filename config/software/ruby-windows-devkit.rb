@@ -63,7 +63,14 @@ build do
   # 14.0.0.r770.g7e515116e (published 2026-12-01, the last one old enough
   # to plausibly match the last known-good build) until MSYS2 publishes a
   # working snapshot newer than r777.
-  pinned_mingw_runtime_pkgs = %w[crt headers winpthreads].map do |pkg|
+  #
+  # winpthreads is split into a dev package (winpthreads) and a runtime
+  # lib package (libwinpthread) with an exact-version dependency between
+  # them - pinning winpthreads alone left pacman unable to resolve that
+  # dependency, so it silently skipped the downgrade entirely and kept
+  # running against r777's libwinpthread-1.dll (confirmed: the first
+  # attempt at this pin still crashed identically). Pin libwinpthread too.
+  pinned_mingw_runtime_pkgs = %w[crt headers winpthreads libwinpthread].map do |pkg|
     "https://repo.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-#{pkg}-14.0.0.r770.g7e515116e-1-any.pkg.tar.zst"
   end
   command "#{embedded_dir}/msys64/usr/bin/bash.exe -lc " \
@@ -78,7 +85,8 @@ build do
     "'pacman -Qkk mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-isl " \
     "mingw-w64-ucrt-x86_64-gmp mingw-w64-ucrt-x86_64-mpc " \
     "mingw-w64-ucrt-x86_64-mpfr mingw-w64-ucrt-x86_64-zstd " \
-    "mingw-w64-ucrt-x86_64-winpthreads mingw-w64-ucrt-x86_64-zlib " \
-    "mingw-w64-ucrt-x86_64-crt mingw-w64-ucrt-x86_64-headers'",
+    "mingw-w64-ucrt-x86_64-winpthreads mingw-w64-ucrt-x86_64-libwinpthread " \
+    "mingw-w64-ucrt-x86_64-zlib mingw-w64-ucrt-x86_64-crt " \
+    "mingw-w64-ucrt-x86_64-headers'",
     env: env, returns: (0..255).to_a, log_level: :info, live_stream: $stdout
 end
