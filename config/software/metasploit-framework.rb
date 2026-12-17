@@ -291,26 +291,58 @@ build do
                 "DWORD dwThreadId",
               ]
 
+              SECURITY_ATTRIBUTES = struct [
+                "DWORD nLength",
+                "LPVOID lpSecurityDescriptor",
+                "BOOL bInheritHandle",
+              ]
+
               extern "BOOL CreateProcessW(LPCWSTR, LPWSTR, void*, void*, BOOL, DWORD, LPVOID, LPCWSTR, void*, void*)"
               extern "DWORD WaitForSingleObject(HANDLE, DWORD)"
               extern "BOOL GetExitCodeProcess(HANDLE, void*)"
               extern "BOOL CloseHandle(HANDLE)"
               extern "HANDLE GetStdHandle(DWORD)"
               extern "DWORD GetLastError()"
+              extern "HANDLE CreateFileW(LPCWSTR, DWORD, DWORD, void*, DWORD, DWORD, HANDLE)"
 
               STARTF_USESTDHANDLES = 0x00000100
               INFINITE = 0xFFFFFFFF
               STD_INPUT_HANDLE  = 0xFFFFFFF6
-              STD_OUTPUT_HANDLE = 0xFFFFFFF5
-              STD_ERROR_HANDLE  = 0xFFFFFFF4
+              GENERIC_WRITE = 0x40000000
+              FILE_SHARE_READ = 0x00000001
+              FILE_SHARE_WRITE = 0x00000002
+              CREATE_ALWAYS = 2
+              FILE_ATTRIBUTE_NORMAL = 0x80
 
-              def self.run(command_line)
+              # Reusing this process's own stdout/stderr handles (via
+              # GetStdHandle) failed identically to Ruby's own spawning -
+              # those handles are themselves inherited pipe write-ends from
+              # however this ruby.exe process was itself spawned, which may
+              # carry the same problem down to gcc's grandchildren. Open a
+              # fresh, explicitly inheritable file handle for the child's
+              # stdout/stderr instead, sidestepping whatever's inherited.
+              def self.inheritable_file_handle(path)
+                sa = SECURITY_ATTRIBUTES.malloc(Fiddle::RUBY_FREE)
+                sa.nLength = SECURITY_ATTRIBUTES.size
+                sa.lpSecurityDescriptor = nil
+                sa.bInheritHandle = 1
+
+                path_wstr = (path + "\\0").encode("UTF-16LE")
+                path_buf = Fiddle::Pointer.malloc(path_wstr.bytesize, Fiddle::RUBY_FREE)
+                path_buf[0, path_wstr.bytesize] = path_wstr
+
+                CreateFileW(path_buf, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, sa, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nil)
+              end
+
+              def self.run(command_line, out_path)
+                out_handle = inheritable_file_handle(out_path)
+
                 si = STARTUPINFOW.malloc(Fiddle::RUBY_FREE)
                 si.cb = STARTUPINFOW.size
                 si.dwFlags = STARTF_USESTDHANDLES
                 si.hStdInput = GetStdHandle(STD_INPUT_HANDLE)
-                si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE)
-                si.hStdError = GetStdHandle(STD_ERROR_HANDLE)
+                si.hStdOutput = out_handle
+                si.hStdError = out_handle
 
                 pi = PROCESS_INFORMATION.malloc(Fiddle::RUBY_FREE)
 
@@ -329,6 +361,7 @@ build do
 
                 CloseHandle(pi.hProcess)
                 CloseHandle(pi.hThread)
+                CloseHandle(out_handle)
 
                 exit_code
               end
@@ -356,7 +389,13 @@ build do
                       ENV[k] = v
                     end
                     begin
-                      Win32CreateProcess.run(command) == 0
+                      out_path = File.join(Dir.pwd, "_createprocess_out.log")
+                      status = Win32CreateProcess.run(command, out_path) == 0
+                      if File.exist?(out_path) && !File.zero?(out_path)
+                        puts "==== \#{out_path} ===="
+                        puts File.read(out_path)
+                      end
+                      status
                     ensure
                       saved_env.each { |k, v| ENV[k] = v }
                     end
