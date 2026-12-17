@@ -297,42 +297,11 @@ build do
                 "BOOL bInheritHandle",
               ]
 
-              # STARTUPINFOEXW is STARTUPINFOW immediately followed by one
-              # extra lpAttributeList pointer - flattening both into one
-              # struct here (rather than nesting) produces the identical
-              # memory layout, since STARTUPINFOW's own size (104) is
-              # already pointer-aligned.
-              STARTUPINFOEXW = struct [
-                "DWORD cb",
-                "LPWSTR lpReserved",
-                "LPWSTR lpDesktop",
-                "LPWSTR lpTitle",
-                "DWORD dwX",
-                "DWORD dwY",
-                "DWORD dwXSize",
-                "DWORD dwYSize",
-                "DWORD dwXCountChars",
-                "DWORD dwYCountChars",
-                "DWORD dwFillAttribute",
-                "DWORD dwFlags",
-                "WORD wShowWindow",
-                "WORD cbReserved2",
-                "LPVOID lpReserved2",
-                "HANDLE hStdInput",
-                "HANDLE hStdOutput",
-                "HANDLE hStdError",
-                "LPVOID lpAttributeList",
-              ]
-
               extern "BOOL CreateProcessW(LPCWSTR, LPWSTR, void*, void*, BOOL, DWORD, LPVOID, LPCWSTR, void*, void*)"
               extern "DWORD WaitForSingleObject(HANDLE, DWORD)"
               extern "BOOL GetExitCodeProcess(HANDLE, void*)"
               extern "BOOL CloseHandle(HANDLE)"
               extern "HANDLE CreateFileW(LPCWSTR, DWORD, DWORD, void*, DWORD, DWORD, HANDLE)"
-              extern "BOOL InitializeProcThreadAttributeList(void*, DWORD, DWORD, void*)"
-              extern "BOOL UpdateProcThreadAttribute(void*, DWORD, void*, void*, void*, void*, void*)"
-              extern "void DeleteProcThreadAttributeList(void*)"
-              extern "BOOL SetHandleInformation(HANDLE, DWORD, DWORD)"
               extern "BOOL TerminateProcess(HANDLE, unsigned int)"
 
               STARTF_USESTDHANDLES = 0x00000100
@@ -344,11 +313,6 @@ build do
               CREATE_ALWAYS = 2
               OPEN_EXISTING = 3
               FILE_ATTRIBUTE_NORMAL = 0x80
-              EXTENDED_STARTUPINFO_PRESENT = 0x00080000
-              # ProcThreadAttributeValue(ProcThreadAttributeHandleList=13,
-              # Thread=FALSE, Input=TRUE, Additive=FALSE)
-              PROC_THREAD_ATTRIBUTE_HANDLE_LIST = 0x0002000D
-              HANDLE_FLAG_INHERIT = 0x00000001
               INVALID_HANDLE_VALUE = (1 << 64) - 1
 
               # Reusing this process's own stdout/stderr handles (via
@@ -398,74 +362,33 @@ build do
                 inheritable_handle("NUL", GENERIC_READ, OPEN_EXISTING)
               end
 
-              # bInheritHandles=TRUE inherits *every* handle in this process
-              # already marked inheritable, not just the ones passed via
-              # STARTUPINFO - and this process (spawned via Open3.popen_run
-              # for extconf.rb itself) may have other inheritable handles
-              # left over from that setup. Explicitly restrict inheritance
-              # to just the two handles this child actually needs, via
-              # PROC_THREAD_ATTRIBUTE_HANDLE_LIST, instead of trusting
+              # PROC_THREAD_ATTRIBUTE_HANDLE_LIST (explicitly restricting
+              # which handles this child inherits, instead of relying on
               # bInheritHandles=TRUE's "inherit everything inheritable"
-              # default.
-              def self.restricted_handle_list(handles)
-                # Every handle listed in PROC_THREAD_ATTRIBUTE_HANDLE_LIST
-                # must itself already be marked inheritable. inheritable_handle
-                # already requests this via SECURITY_ATTRIBUTES, but mark it
-                # explicitly too, defensively, since CreateProcessW rejects
-                # the whole call outright if any listed handle isn't.
-                handles.each do |h|
-                  ok = SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)
-                  err = Fiddle.win32_last_error
-                  raise "SetHandleInformation(\#{h.to_i}) failed, GetLastError=\#{err}" if ok == 0
-                end
-
-                size_buf = Fiddle::Pointer.malloc(Fiddle::SIZEOF_VOIDP, Fiddle::RUBY_FREE)
-                InitializeProcThreadAttributeList(nil, 1, 0, size_buf)
-                list_size = size_buf[0, Fiddle::SIZEOF_VOIDP].unpack1("Q")
-
-                attr_list = Fiddle::Pointer.malloc(list_size, Fiddle::RUBY_FREE)
-                ok = InitializeProcThreadAttributeList(attr_list, 1, 0, size_buf)
-                err = Fiddle.win32_last_error
-                raise "InitializeProcThreadAttributeList failed, GetLastError=\#{err}" if ok == 0
-
-                handle_array = Fiddle::Pointer.malloc(Fiddle::SIZEOF_VOIDP * handles.size, Fiddle::RUBY_FREE)
-                handles.each_with_index do |h, i|
-                  handle_array[i * Fiddle::SIZEOF_VOIDP, Fiddle::SIZEOF_VOIDP] = [h.to_i].pack("Q")
-                end
-
-                ok = UpdateProcThreadAttribute(attr_list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handle_array, Fiddle::SIZEOF_VOIDP * handles.size, nil, nil)
-                err = Fiddle.win32_last_error
-                raise "UpdateProcThreadAttribute failed, GetLastError=\#{err}" if ok == 0
-
-                # Per Microsoft's docs, the lpValue buffer passed to
-                # UpdateProcThreadAttribute "must persist until the
-                # attribute is destroyed using the
-                # DeleteProcThreadAttributeList function" - the attribute
-                # list stores a *pointer* into handle_array, not a copy of
-                # its contents, and Windows only reads through that
-                # pointer later, at CreateProcess time. handle_array was a
-                # local here, with nothing keeping it reachable once this
-                # method returned - free to be garbage collected (and its
-                # native backing memory freed via Fiddle::RUBY_FREE) by
-                # any of the several allocations run() goes on to make,
-                # well before CreateProcessW actually dereferences it.
-                # Return it too, so run() can keep it alive for as long as
-                # attr_list itself needs to stay valid.
-                [attr_list, handle_array]
-              end
-
+              # default) was tried and reverted: CreateProcessW rejected
+              # every single call with ERROR_INVALID_HANDLE (6), including
+              # for a trivial "gcc --version" that succeeds reliably with
+              # plain STARTUPINFOW - even after fixing every bug found
+              # along the way (GetLastError capture timing, missing
+              # SetHandleInformation, a handle_array GC-lifetime bug), and
+              # with every individual handle/struct value confirmed
+              # correct via Fiddle.win32_last_error and a full diagnostic
+              # dump taken right at the point of failure. Whatever's
+              # rejecting it isn't something this investigation could
+              # pin down further without access to a real Windows box to
+              # debug interactively, so fall back to plain STARTUPINFOW
+              # with bInheritHandles=TRUE, which is the last mechanism
+              # confirmed to actually work for spawning from this process.
               def self.run(command_line, out_path)
                 out_handle = inheritable_file_handle(out_path)
                 stdin_handle = inheritable_null_read_handle
-                attr_list, handle_array = restricted_handle_list([stdin_handle, out_handle])
 
-                si = STARTUPINFOEXW.malloc(Fiddle::RUBY_FREE)
-                si.cb = STARTUPINFOEXW.size
+                si = STARTUPINFOW.malloc(Fiddle::RUBY_FREE)
+                si.cb = STARTUPINFOW.size
                 si.dwFlags = STARTF_USESTDHANDLES
                 si.hStdInput = stdin_handle
                 si.hStdOutput = out_handle
                 si.hStdError = out_handle
-                si.lpAttributeList = attr_list
 
                 pi = PROCESS_INFORMATION.malloc(Fiddle::RUBY_FREE)
 
@@ -483,22 +406,9 @@ build do
                 # always 0). Fiddle captures the real value internally,
                 # immediately after each native call returns, specifically
                 # to work around this.
-                ok = CreateProcessW(nil, cmd_buf, nil, nil, 1, EXTENDED_STARTUPINFO_PRESENT, nil, nil, si, pi)
+                ok = CreateProcessW(nil, cmd_buf, nil, nil, 1, 0, nil, nil, si, pi)
                 err = Fiddle.win32_last_error
-                if ok == 0
-                  # TEMPORARY diagnostic: dump every handle value involved,
-                  # read back directly from the structures CreateProcessW
-                  # itself just saw, to tell apart "the handles are wrong"
-                  # from "the handles are fine but something else about
-                  # this call is rejected".
-                  handle_array_dump = (0...2).map { |i| handle_array[i * Fiddle::SIZEOF_VOIDP, Fiddle::SIZEOF_VOIDP].unpack1("Q") }
-                  raise "CreateProcessW failed, GetLastError=\#{err}, " \\
-                    "stdin_handle=\#{stdin_handle.to_i}, out_handle=\#{out_handle.to_i}, " \\
-                    "si.hStdInput=\#{si.hStdInput.to_i}, si.hStdOutput=\#{si.hStdOutput.to_i}, si.hStdError=\#{si.hStdError.to_i}, " \\
-                    "si.lpAttributeList=\#{si.lpAttributeList.to_i}, attr_list=\#{attr_list.to_i}, " \\
-                    "handle_array=\#{handle_array.to_i}, handle_array_dump=\#{handle_array_dump.inspect}, " \\
-                    "si.cb=\#{si.cb}, si.dwFlags=\#{si.dwFlags}"
-                end
+                raise "CreateProcessW failed, GetLastError=\#{err}" if ok == 0
 
                 # A bounded wait, not INFINITE - if gcc's own children
                 # genuinely deadlock on something pipe/handle-related (the
@@ -509,7 +419,6 @@ build do
                 wait_result = WaitForSingleObject(pi.hProcess, 60_000)
                 if wait_result == WAIT_TIMEOUT
                   TerminateProcess(pi.hProcess, 1)
-                  DeleteProcThreadAttributeList(attr_list)
                   CloseHandle(pi.hProcess)
                   CloseHandle(pi.hThread)
                   CloseHandle(stdin_handle)
@@ -521,7 +430,6 @@ build do
                 GetExitCodeProcess(pi.hProcess, exit_code_buf)
                 exit_code = exit_code_buf[0, Fiddle::SIZEOF_INT].unpack1("L")
 
-                DeleteProcThreadAttributeList(attr_list)
                 CloseHandle(pi.hProcess)
                 CloseHandle(pi.hThread)
                 CloseHandle(stdin_handle)
