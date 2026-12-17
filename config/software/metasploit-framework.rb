@@ -184,23 +184,42 @@ build do
       bundle_env[path_key] = "#{msys64_dir}/ucrt64/bin#{File::PATH_SEPARATOR}#{msys64_dir}/usr/bin#{File::PATH_SEPARATOR}#{bundle_env[path_key]}"
     end
 
-    # gcc's cc1->as handoff uses an internal pipe by default on this
-    # toolchain, which silently breaks (exit 1, zero diagnostic output)
-    # whenever gcc itself is spawned by Ruby's own system()/IO.popen
-    # (what mkmf's xsystem and Gem::Ext::Builder's own `make` invocation
-    # both use), while working fine via Omnibus's shellout. -save-temps=obj
-    # forces gcc to write a real intermediate .s file instead of relying on
-    # that pipe, which fixes it - confirmed via a standalone diagnostic
-    # that an otherwise-identical full compile+link went from a silent
-    # exit(1) to a clean exit(0) once this flag was added.
-    %w[CFLAGS CXXFLAGS CPPFLAGS].each do |key|
-      bundle_env[key] = "#{bundle_env[key]} -save-temps=obj".strip
+  end
+  # gcc's cc1->as handoff uses an internal pipe by default on this
+  # toolchain, which silently breaks (exit 1, zero diagnostic output)
+  # whenever gcc itself is spawned by Ruby's own system()/IO.popen (what
+  # mkmf's xsystem and Gem::Ext::Builder's own `make` invocation both
+  # use), while working fine via Omnibus's shellout. -save-temps=obj
+  # forces gcc to write a real intermediate .s file instead of relying on
+  # that pipe, which fixes it - confirmed via a standalone diagnostic that
+  # an otherwise-identical full compile+link went from a silent exit(1)
+  # to a clean exit(0) once this flag was added.
+  #
+  # mkmf.rb sets its own $CFLAGS/$CXXFLAGS/$CPPFLAGS from RbConfig::CONFIG
+  # (or a --with-cflags=... extconf.rb argument) at require time - it
+  # never reads the CFLAGS/CXXFLAGS/CPPFLAGS environment variables at
+  # all, so setting them in bundle_env has no effect (confirmed: the
+  # actual mkmf.log command never included the flag). Append it directly
+  # to mkmf.rb's own globals instead, right after it sets them, so it's
+  # present both for mkmf's own compiler checks and in the real Makefile
+  # extconf.rb generates afterward (make doesn't re-invoke Ruby per file
+  # - it just uses the CFLAGS value baked into that Makefile).
+  block "bundle install, dumping mkmf.log on failure" do
+    if windows?
+      mkmf_path = "#{install_dir}/embedded/lib/ruby/#{ruby_abi_version}/mkmf.rb"
+      patch_marker = "save_temps_obj_fix"
+      unless File.read(mkmf_path).include?(patch_marker)
+        File.open(mkmf_path, "a") do |f|
+          f.write(<<~RUBY)
+
+            # #{patch_marker}
+            $CFLAGS = "\#{$CFLAGS} -save-temps=obj"
+            $CXXFLAGS = "\#{$CXXFLAGS} -save-temps=obj"
+          RUBY
+        end
+      end
     end
 
-  end
-  # Dump the real mkmf.log on failure - its command/output never
-  # otherwise reach CI output.
-  block "bundle install, dumping mkmf.log on failure" do
     bundle_bin = embedded_bin("bundle")
     bundle_jobs = windows? ? 1 : 4
     cmd = shellout("#{bundle_bin} install --jobs=#{bundle_jobs} --verbose", env: bundle_env, returns: [0, 5])
