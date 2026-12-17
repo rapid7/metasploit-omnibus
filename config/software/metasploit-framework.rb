@@ -175,6 +175,35 @@ build do
     bundle_env.keys.select { |k| k =~ /\Apath\Z/i }.each do |path_key|
       bundle_env[path_key] = "#{msys64_dir}/ucrt64/bin#{File::PATH_SEPARATOR}#{msys64_dir}/usr/bin#{File::PATH_SEPARATOR}#{bundle_env[path_key]}"
     end
+
+    # TEMPORARY diagnostic: compile bigdecimal's exact have_builtin_func
+    # check source directly with gcc, bypassing mkmf's try_do/have_devel?
+    # wrapper entirely, to see the real compiler output instead of mkmf's
+    # generic "the compiler failed to generate an executable file" message.
+    # mkmf prepends COMMON_HEADERS (ruby.h/winsock2.h/windows.h) to every
+    # checked program on this platform, matching what every captured
+    # mkmf.log has shown. Remove once no longer needed.
+    block "Diagnostic: compile bigdecimal's __builtin_clz check directly" do
+      src = <<~C
+        #include "ruby.h"
+
+        #include <winsock2.h>
+        #include <windows.h>
+        int foo;
+        int main() { __builtin_clz(0); return 0; }
+      C
+      src_path = "#{install_dir}/embedded/_clz_check.c"
+      File.write(src_path, src)
+      gcc = "#{msys64_dir}/ucrt64/bin/gcc.exe"
+      ruby_inc = "#{install_dir}/embedded/include/ruby-#{ruby_abi_version}"
+      cflags = "-I#{ruby_inc}/x64-mingw-ucrt -I#{ruby_inc}/ruby/backward -I#{ruby_inc} -I#{install_dir}/embedded -D_WIN32_WINNT=0x0600 -D__MINGW_USE_VC2005_COMPAT -D_FILE_OFFSET_BITS=64 -O3 -fstack-protector-strong"
+      cmd = shellout("\"#{gcc}\" #{cflags} -c \"#{src_path}\" -o \"#{install_dir}/embedded/_clz_check.o\"", env: bundle_env, returns: [0, 1])
+      puts "==== direct gcc compile of bigdecimal's __builtin_clz check ===="
+      puts "command: #{gcc} #{cflags} -c #{src_path}"
+      puts "exitstatus=#{cmd.exitstatus}"
+      puts "stdout: #{cmd.stdout}"
+      puts "stderr: #{cmd.stderr}"
+    end
   end
   # Across several Windows CI runs, bigdecimal (both the Ruby-bundled 4.0.1
   # and Gemfile.lock's pinned 4.1.1), json, byebug, and libyajl2 have each
