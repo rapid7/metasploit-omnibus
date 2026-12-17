@@ -335,9 +335,10 @@ build do
               extern "BOOL UpdateProcThreadAttribute(void*, DWORD, void*, void*, void*, void*, void*)"
               extern "void DeleteProcThreadAttributeList(void*)"
               extern "BOOL SetHandleInformation(HANDLE, DWORD, DWORD)"
+              extern "BOOL TerminateProcess(HANDLE, unsigned int)"
 
               STARTF_USESTDHANDLES = 0x00000100
-              INFINITE = 0xFFFFFFFF
+              WAIT_TIMEOUT = 0x00000102
               STD_INPUT_HANDLE  = 0xFFFFFFF6
               GENERIC_WRITE = 0x40000000
               FILE_SHARE_READ = 0x00000001
@@ -434,7 +435,21 @@ build do
                 err = GetLastError()
                 raise "CreateProcessW failed, GetLastError=\#{err}" if ok == 0
 
-                WaitForSingleObject(pi.hProcess, INFINITE)
+                # A bounded wait, not INFINITE - if gcc's own children
+                # genuinely deadlock on something pipe/handle-related (the
+                # exact class of bug under investigation here), this must
+                # not block the whole CI job for its full timeout. Treat a
+                # timeout as a hard failure rather than retrying it as
+                # "compiler said no", since something is actually stuck.
+                wait_result = WaitForSingleObject(pi.hProcess, 60_000)
+                if wait_result == WAIT_TIMEOUT
+                  TerminateProcess(pi.hProcess, 1)
+                  DeleteProcThreadAttributeList(attr_list)
+                  CloseHandle(pi.hProcess)
+                  CloseHandle(pi.hThread)
+                  CloseHandle(out_handle)
+                  raise "Win32CreateProcess.run timed out after 60s and was terminated: \#{command_line}"
+                end
 
                 exit_code_buf = Fiddle::Pointer.malloc(Fiddle::SIZEOF_INT, Fiddle::RUBY_FREE)
                 GetExitCodeProcess(pi.hProcess, exit_code_buf)
