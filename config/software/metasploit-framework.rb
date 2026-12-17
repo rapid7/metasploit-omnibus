@@ -215,6 +215,7 @@ build do
             # #{patch_marker}
             $CFLAGS = "\#{$CFLAGS} -save-temps=obj"
             $CXXFLAGS = "\#{$CXXFLAGS} -save-temps=obj"
+            $LDFLAGS = $LDFLAGS.gsub(/-pipe\\b/, "").strip
           RUBY
         end
       end
