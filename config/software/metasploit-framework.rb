@@ -221,7 +221,7 @@ build do
             begin
               ruby_inc = #{"#{install_dir}/embedded/include/ruby-#{ruby_abi_version}".inspect}
               gcc = #{"#{install_dir}/embedded/msys64/ucrt64/bin/gcc.exe".inspect}
-              File.write("_cwd_diag_conftest.c", <<~C)
+              conftest_c = <<~C
                 \#include "ruby.h"
 
                 \#include <winsock2.h>
@@ -231,13 +231,27 @@ build do
                   return !!argv[argc];
                 }
               C
-              cmd = "\\"\#{gcc}\\" -o _cwd_diag_conftest.exe -I\#{ruby_inc}/x64-mingw-ucrt -I\#{ruby_inc}/ruby/backward -I\#{ruby_inc} -I. " \\
-                "-D_WIN32_WINNT=0x0600 -D__MINGW_USE_VC2005_COMPAT -D_FILE_OFFSET_BITS=64 -O3 -fstack-protector-strong -save-temps=obj _cwd_diag_conftest.c " \\
-                "-L. -L#{install_dir}/embedded/lib -L. -s -fstack-protector-strong -lpthread -Wl,--no-as-needed " \\
-                "-lx64-ucrt-ruby340 -lshell32 -lws2_32 -liphlpapi -limagehlp -lshlwapi -lbcrypt"
-              out = IO.popen(cmd, err: [:child, :out], &:read)
+              build_cmd = lambda do |dir|
+                "\\"\#{gcc}\\" -o _cwd_diag_conftest.exe -I\#{ruby_inc}/x64-mingw-ucrt -I\#{ruby_inc}/ruby/backward -I\#{ruby_inc} -I. " \\
+                  "-D_WIN32_WINNT=0x0600 -D__MINGW_USE_VC2005_COMPAT -D_FILE_OFFSET_BITS=64 -O3 -fstack-protector-strong -save-temps=obj _cwd_diag_conftest.c " \\
+                  "-L. -L#{install_dir}/embedded/lib -L. -s -fstack-protector-strong -lpthread -Wl,--no-as-needed " \\
+                  "-lx64-ucrt-ruby340 -lshell32 -lws2_32 -liphlpapi -limagehlp -lshlwapi -lbcrypt"
+              end
+
+              File.write("_cwd_diag_conftest.c", conftest_c)
+              out = IO.popen(build_cmd.call(Dir.pwd), err: [:child, :out], &:read)
               status = $?
               log.puts("\#{Time.now} pid=\#{Process.pid} cwd=\#{Dir.pwd} status=\#{status.inspect} output=\#{out.inspect} exe_exists=\#{File.exist?("_cwd_diag_conftest.exe")}")
+
+              scratch_dir = #{"#{install_dir}/embedded/_cc1_diag".inspect}
+              Dir.mkdir(scratch_dir) unless Dir.exist?(scratch_dir)
+              real_cwd = Dir.pwd
+              Dir.chdir(scratch_dir) do
+                File.write("_cwd_diag_conftest.c", conftest_c)
+                out2 = IO.popen(build_cmd.call(Dir.pwd), err: [:child, :out], &:read)
+                status2 = $?
+                log.puts("\#{Time.now} pid=\#{Process.pid} (same process, real cwd was \#{real_cwd}) scratch_cwd=\#{Dir.pwd} status=\#{status2.inspect} output=\#{out2.inspect} exe_exists=\#{File.exist?("_cwd_diag_conftest.exe")}")
+              end
             rescue StandardError => e
               log.puts("\#{Time.now} pid=\#{Process.pid} cwd=\#{Dir.pwd} raised \#{e.class}: \#{e.message}")
             ensure
