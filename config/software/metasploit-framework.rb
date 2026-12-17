@@ -270,6 +270,7 @@ build do
       # actually imports (via objdump's PE import table), and where each
       # one would actually resolve from, to find the specific
       # DLL/version mismatch instead of guessing further.
+      cc1_dir = nil
       begin
         cc1_dir = File.dirname(cc1_path)
         puts "==== cc1.exe PE import table ===="
@@ -287,8 +288,50 @@ build do
           locations = search_dirs.select { |d| File.exist?(File.join(d, dll)) }
           puts "#{dll}: found in #{locations.inspect}"
         end
+
+        # Split the import table into one chunk per "DLL Name:" section, and
+        # pull out the function names listed under each (objdump -p's
+        # "Hint/Ord Member-Name" table rows: address, hint/ord number, name).
+        imports_by_dll = {}
+        objdump_cmd.stdout.split(/(?=DLL Name:\s*\S+)/).each do |section|
+          m = section.match(/DLL Name:\s*(\S+)/)
+          next unless m
+          funcs = section.scan(/^\s*[0-9a-fA-F]+\s+[0-9a-fA-F]+\s+([A-Za-z_]\w*)\s*$/).flatten
+          imports_by_dll[m[1]] = funcs
+        end
       rescue StandardError => e
         puts "==== cc1.exe PE import table diagnostic raised #{e.class}: #{e.message} ===="
+      end
+
+      # TEMPORARY diagnostic: find the *exact* missing symbol, rather than
+      # just the DLL name - diff cc1.exe's actually-imported function names
+      # (per DLL, from the import table above) against what each real,
+      # resolved DLL on disk actually exports (via objdump's dynamic
+      # export table). Any imported name absent from its own DLL's export
+      # list is the precise cause of STATUS_ENTRYPOINT_NOT_FOUND.
+      begin
+        search_dirs = [cc1_dir, "#{msys64_dir}/ucrt64/bin", "#{msys64_dir}/usr/bin"].compact
+        (imports_by_dll || {}).each do |dll, funcs|
+          next if funcs.empty?
+          dll_path = search_dirs.map { |d| File.join(d, dll) }.find { |p| File.exist?(p) }
+          next unless dll_path # system/ApiSet DLL (KERNEL32, WS2_32, api-ms-win-crt-*) - not file-resolvable, skip
+
+          # PE DLLs expose their export table via objdump -p's "Export Table"
+          # section ([Ordinal/Name Pointer] Table rows), not -T (which is an
+          # ELF-specific dynamic-symbol-table option).
+          export_cmd = shellout(
+            "#{msys64_dir}/ucrt64/bin/objdump.exe -p \"#{dll_path}\"",
+            cwd: gcc_diag_dir,
+            env: diag_env,
+            returns: (0..255).to_a
+          )
+          exported = export_cmd.stdout.scan(/^\s*\[\s*\d+\]\s+([A-Za-z_]\w*)\s*$/).flatten
+          missing = funcs.reject { |f| exported.include?(f) }
+          puts "#{dll} (#{dll_path}): #{funcs.size} imported, #{missing.size} NOT found in its export table: #{missing.inspect}" unless missing.empty?
+        end
+        puts "==== symbol diff complete (only DLLs with missing symbols are listed above) ===="
+      rescue StandardError => e
+        puts "==== symbol diff diagnostic raised #{e.class}: #{e.message} ===="
       end
     end
   end
