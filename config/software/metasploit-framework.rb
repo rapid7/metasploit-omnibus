@@ -223,7 +223,13 @@ build do
                     end
                     result
                   else
-                    system(env, *command, close_others: false)
+                    redirect_log = #{"#{install_dir}/embedded/_xsystem_redirect.log".inspect}
+                    result = system(env, *command, out: redirect_log, err: redirect_log, close_others: false)
+                    File.open(#{"#{install_dir}/embedded/_mkmf_xsystem.log".inspect}, "a") do |f|
+                      f.puts("\#{Time.now} pid=\#{Process.pid} result=\#{result.inspect} status=\#{$?.inspect}")
+                      f.puts(File.exist?(redirect_log) ? File.read(redirect_log) : "(no redirect log)")
+                    end
+                    result
                   end
                 end
               end
@@ -238,6 +244,11 @@ build do
     cmd = shellout("#{bundle_bin} install --jobs=#{bundle_jobs} --verbose", env: bundle_env, returns: [0, 5])
     puts cmd.stdout
     puts cmd.stderr
+    xsystem_log = "#{install_dir}/embedded/_mkmf_xsystem.log"
+    if File.exist?(xsystem_log)
+      puts "==== #{xsystem_log} ===="
+      puts File.read(xsystem_log)
+    end
     if cmd.exitstatus != 0
       Dir.glob("#{install_dir}/embedded/lib/ruby/gems/*/extensions/*/*/*/mkmf.log").each do |mkmf_log|
         puts "==== #{mkmf_log} ===="
