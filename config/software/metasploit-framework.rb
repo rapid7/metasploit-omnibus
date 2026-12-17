@@ -185,27 +185,47 @@ build do
     end
 
   end
-  # gcc's cc1->as handoff uses an internal pipe by default on this
-  # toolchain, which silently breaks (exit 1, zero diagnostic output)
-  # whenever gcc itself is spawned by Ruby's own system()/IO.popen (what
-  # mkmf's xsystem and Gem::Ext::Builder's own `make` invocation both
-  # use), while working fine via Omnibus's shellout. -save-temps=obj
-  # forces gcc to write a real intermediate .s file instead of relying on
-  # that pipe, which fixes it - confirmed via a standalone diagnostic that
-  # an otherwise-identical full compile+link went from a silent exit(1)
-  # to a clean exit(0) once this flag was added.
+  # gcc's cc1->as handoff breaks silently (exit 1, zero diagnostic output)
+  # whenever the *process that spawns gcc* was itself spawned with a
+  # pipe-redirected stdout/stderr and the default close_others: true -
+  # confirmed by re-running the exact same proven-working command from
+  # both the real gem directory and the scratch directory that succeeded
+  # standalone, in the same extconf.rb process: both now failed
+  # identically, ruling out directory and ruling in "this specific
+  # process" as the actual variable. RubyGems' own Gem::Ext::Builder.run
+  # spawns `ruby.exe extconf.rb` via Open3.popen2e -> Open3.popen_run,
+  # which calls Process.spawn with explicit pipe handles for in/out/err
+  # and no close_others option at all (so it defaults to true) - meaning
+  # extconf.rb's own process starts out in exactly that broken state
+  # before gcc is ever invoked, and nothing gcc-side can fix that after
+  # the fact. Patch Open3.popen_run directly (loaded by the "bundle
+  # install" process itself when RubyGems requires "open3", no RUBYOPT
+  # needed since that's not spawned through Bundler's own "clean env"
+  # sanitization) to default close_others: false unless already set.
   #
-  # mkmf.rb sets its own $CFLAGS/$CXXFLAGS/$CPPFLAGS from RbConfig::CONFIG
-  # (or a --with-cflags=... extconf.rb argument) at require time - it
-  # never reads the CFLAGS/CXXFLAGS/CPPFLAGS environment variables at
-  # all, so setting them in bundle_env has no effect (confirmed: the
-  # actual mkmf.log command never included the flag). Append it directly
-  # to mkmf.rb's own globals instead, right after it sets them, so it's
-  # present both for mkmf's own compiler checks and in the real Makefile
-  # extconf.rb generates afterward (make doesn't re-invoke Ruby per file
-  # - it just uses the CFLAGS value baked into that Makefile).
+  # Keep -save-temps=obj and the -pipe strip from LDFLAGS too (see the
+  # mkmf.rb patch below) - gcc's own cc1->as pipe is a second, independent
+  # instance of the same underlying issue one level further down.
   block "bundle install, dumping mkmf.log on failure" do
     if windows?
+      open3_path = "#{install_dir}/embedded/lib/ruby/#{ruby_abi_version}/open3.rb"
+      open3_marker = "close_others_fix"
+      unless File.read(open3_path).include?(open3_marker)
+        File.open(open3_path, "a") do |f|
+          f.write(<<~RUBY)
+
+            # #{open3_marker}
+            class << Open3
+              alias_method :popen_run_without_close_others_fix, :popen_run
+              def popen_run(cmd, opts, child_io, parent_io)
+                opts[:close_others] = false unless opts.key?(:close_others)
+                popen_run_without_close_others_fix(cmd, opts, child_io, parent_io)
+              end
+            end
+          RUBY
+        end
+      end
+
       mkmf_path = "#{install_dir}/embedded/lib/ruby/#{ruby_abi_version}/mkmf.rb"
       patch_marker = "save_temps_obj_fix"
       unless File.read(mkmf_path).include?(patch_marker)
@@ -216,47 +236,6 @@ build do
             $CFLAGS = "\#{$CFLAGS} -save-temps=obj"
             $CXXFLAGS = "\#{$CXXFLAGS} -save-temps=obj"
             $LDFLAGS = $LDFLAGS.gsub(/-pipe\\b/, "").strip
-
-            log = File.open(#{"#{install_dir}/embedded/_mkmf_cwd_diag.log".inspect}, "a")
-            begin
-              ruby_inc = #{"#{install_dir}/embedded/include/ruby-#{ruby_abi_version}".inspect}
-              gcc = #{"#{install_dir}/embedded/msys64/ucrt64/bin/gcc.exe".inspect}
-              conftest_c = <<~C
-                \#include "ruby.h"
-
-                \#include <winsock2.h>
-                \#include <windows.h>
-                int main(int argc, char **argv)
-                {
-                  return !!argv[argc];
-                }
-              C
-              build_cmd = lambda do |dir|
-                "\\"\#{gcc}\\" -o _cwd_diag_conftest.exe -I\#{ruby_inc}/x64-mingw-ucrt -I\#{ruby_inc}/ruby/backward -I\#{ruby_inc} -I. " \\
-                  "-D_WIN32_WINNT=0x0600 -D__MINGW_USE_VC2005_COMPAT -D_FILE_OFFSET_BITS=64 -O3 -fstack-protector-strong -save-temps=obj _cwd_diag_conftest.c " \\
-                  "-L. -L#{install_dir}/embedded/lib -L. -s -fstack-protector-strong -lpthread -Wl,--no-as-needed " \\
-                  "-lx64-ucrt-ruby340 -lshell32 -lws2_32 -liphlpapi -limagehlp -lshlwapi -lbcrypt"
-              end
-
-              File.write("_cwd_diag_conftest.c", conftest_c)
-              out = IO.popen(build_cmd.call(Dir.pwd), err: [:child, :out], &:read)
-              status = $?
-              log.puts("\#{Time.now} pid=\#{Process.pid} cwd=\#{Dir.pwd} status=\#{status.inspect} output=\#{out.inspect} exe_exists=\#{File.exist?("_cwd_diag_conftest.exe")}")
-
-              scratch_dir = #{"#{install_dir}/embedded/_cc1_diag".inspect}
-              Dir.mkdir(scratch_dir) unless Dir.exist?(scratch_dir)
-              real_cwd = Dir.pwd
-              Dir.chdir(scratch_dir) do
-                File.write("_cwd_diag_conftest.c", conftest_c)
-                out2 = IO.popen(build_cmd.call(Dir.pwd), err: [:child, :out], &:read)
-                status2 = $?
-                log.puts("\#{Time.now} pid=\#{Process.pid} (same process, real cwd was \#{real_cwd}) scratch_cwd=\#{Dir.pwd} status=\#{status2.inspect} output=\#{out2.inspect} exe_exists=\#{File.exist?("_cwd_diag_conftest.exe")}")
-              end
-            rescue StandardError => e
-              log.puts("\#{Time.now} pid=\#{Process.pid} cwd=\#{Dir.pwd} raised \#{e.class}: \#{e.message}")
-            ensure
-              log.close
-            end
           RUBY
         end
       end
@@ -267,11 +246,6 @@ build do
     cmd = shellout("#{bundle_bin} install --jobs=#{bundle_jobs} --verbose", env: bundle_env, returns: [0, 5])
     puts cmd.stdout
     puts cmd.stderr
-    cwd_diag_log = "#{install_dir}/embedded/_mkmf_cwd_diag.log"
-    if File.exist?(cwd_diag_log)
-      puts "==== #{cwd_diag_log} ===="
-      puts File.read(cwd_diag_log)
-    end
     if cmd.exitstatus != 0
       Dir.glob("#{install_dir}/embedded/lib/ruby/gems/*/extensions/*/*/*/mkmf.log").each do |mkmf_log|
         puts "==== #{mkmf_log} ===="
