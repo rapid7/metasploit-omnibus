@@ -231,16 +231,27 @@ build do
                 log = File.open(#{"#{install_dir}/embedded/_mkmf_link_diag.log".inspect}, "a")
                 log.puts("\#{Time.now} pid=\#{Process.pid} try_link0 failed; exe exists=\#{File.exist?(exe)} executable=\#{File.executable?(exe)}")
                 begin
+                  gcc = RbConfig::CONFIG["CC"]
+                  ver_out = IO.popen([gcc, "--version"], err: [:child, :out], &:read)
+                  log.puts("\#{Time.now} sanity `\#{gcc} --version` status=\#{$?.inspect} output=\#{ver_out.inspect}")
+
                   create_tmpsrc(src, &b)
+                  log.puts("\#{Time.now} wrote \#{conftest_source} exists=\#{File.exist?(conftest_source)} size=\#{File.exist?(conftest_source) ? File.size(conftest_source) : nil} content=\#{File.exist?(conftest_source) ? File.read(conftest_source).inspect : nil}")
+
                   env, cmd = expand_command(link_command(ldflags, opt))
                   log.puts("\#{Time.now} cmd=\#{cmd.inspect}")
                   log.puts("\#{Time.now} cwd=\#{Dir.pwd} libruby=\#{Dir.glob(#{"#{install_dir}/embedded/lib/*ruby*".inspect}).inspect}")
+
                   output = IO.popen(env, cmd, err: [:child, :out], &:read)
-                  status = $?
-                  log.puts("\#{Time.now} direct re-run: exitstatus=\#{status.exitstatus} output=\#{output.inspect}")
-                  log.puts("\#{Time.now} exe exists after re-run=\#{File.exist?(exe)} executable=\#{File.executable?(exe)}")
+                  log.puts("\#{Time.now} direct re-run (string cmd): status=\#{$?.inspect} output=\#{output.inspect}")
+                  log.puts("\#{Time.now} exe exists after string re-run=\#{File.exist?(exe)} executable=\#{File.executable?(exe)}")
+
+                  argv = cmd.split(" ")
+                  output2 = IO.popen(env, argv, err: [:child, :out], &:read)
+                  log.puts("\#{Time.now} direct re-run (argv array): status=\#{$?.inspect} output=\#{output2.inspect}")
+                  log.puts("\#{Time.now} exe exists after argv re-run=\#{File.exist?(exe)} executable=\#{File.executable?(exe)}")
                 rescue StandardError => e
-                  log.puts("\#{Time.now} direct re-run raised \#{e.class}: \#{e.message}")
+                  log.puts("\#{Time.now} direct re-run raised \#{e.class}: \#{e.message}\\n\#{e.backtrace&.first(5)&.join("\\n")}")
                 ensure
                   log.close
                 end
