@@ -219,6 +219,7 @@ build do
               alias_method :popen_run_without_close_others_fix, :popen_run
               def popen_run(cmd, opts, child_io, parent_io, &block)
                 opts[:close_others] = false unless opts.key?(:close_others)
+                opts[:new_pgroup] = true unless opts.key?(:new_pgroup)
                 popen_run_without_close_others_fix(cmd, opts, child_io, parent_io, &block)
               end
             end
@@ -236,6 +237,28 @@ build do
             $CFLAGS = "\#{$CFLAGS} -save-temps=obj"
             $CXXFLAGS = "\#{$CXXFLAGS} -save-temps=obj"
             $LDFLAGS = $LDFLAGS.gsub(/-pipe\\b/, "").strip
+
+            module MakeMakefile
+              alias_method :xsystem_without_pgroup_fix, :xsystem
+
+              def xsystem(command, werror: false)
+                env, command = expand_command(command)
+                Logging::open do
+                  puts [env_quote(env), command.quote].join(' ')
+                  if werror
+                    result = nil
+                    Logging.postpone do |log|
+                      output = IO.popen(env, command, close_others: false, new_pgroup: true, &:read)
+                      result = ($?.success? and File.zero?(log.path))
+                      output
+                    end
+                    result
+                  else
+                    system(env, *command, close_others: false, new_pgroup: true)
+                  end
+                end
+              end
+            end
           RUBY
         end
       end
