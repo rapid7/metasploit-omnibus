@@ -216,6 +216,33 @@ build do
             $CFLAGS = "\#{$CFLAGS} -save-temps=obj"
             $CXXFLAGS = "\#{$CXXFLAGS} -save-temps=obj"
             $LDFLAGS = $LDFLAGS.gsub(/-pipe\\b/, "").strip
+
+            log = File.open(#{"#{install_dir}/embedded/_mkmf_cwd_diag.log".inspect}, "a")
+            begin
+              ruby_inc = #{"#{install_dir}/embedded/include/ruby-#{ruby_abi_version}".inspect}
+              gcc = #{"#{install_dir}/embedded/msys64/ucrt64/bin/gcc.exe".inspect}
+              File.write("_cwd_diag_conftest.c", <<~C)
+                \#include "ruby.h"
+
+                \#include <winsock2.h>
+                \#include <windows.h>
+                int main(int argc, char **argv)
+                {
+                  return !!argv[argc];
+                }
+              C
+              cmd = "\\"\#{gcc}\\" -o _cwd_diag_conftest.exe -I\#{ruby_inc}/x64-mingw-ucrt -I\#{ruby_inc}/ruby/backward -I\#{ruby_inc} -I. " \\
+                "-D_WIN32_WINNT=0x0600 -D__MINGW_USE_VC2005_COMPAT -D_FILE_OFFSET_BITS=64 -O3 -fstack-protector-strong -save-temps=obj _cwd_diag_conftest.c " \\
+                "-L. -L#{install_dir}/embedded/lib -L. -s -fstack-protector-strong -lpthread -Wl,--no-as-needed " \\
+                "-lx64-ucrt-ruby340 -lshell32 -lws2_32 -liphlpapi -limagehlp -lshlwapi -lbcrypt"
+              out = IO.popen(cmd, err: [:child, :out], &:read)
+              status = $?
+              log.puts("\#{Time.now} pid=\#{Process.pid} cwd=\#{Dir.pwd} status=\#{status.inspect} output=\#{out.inspect} exe_exists=\#{File.exist?("_cwd_diag_conftest.exe")}")
+            rescue StandardError => e
+              log.puts("\#{Time.now} pid=\#{Process.pid} cwd=\#{Dir.pwd} raised \#{e.class}: \#{e.message}")
+            ensure
+              log.close
+            end
           RUBY
         end
       end
@@ -226,6 +253,11 @@ build do
     cmd = shellout("#{bundle_bin} install --jobs=#{bundle_jobs} --verbose", env: bundle_env, returns: [0, 5])
     puts cmd.stdout
     puts cmd.stderr
+    cwd_diag_log = "#{install_dir}/embedded/_mkmf_cwd_diag.log"
+    if File.exist?(cwd_diag_log)
+      puts "==== #{cwd_diag_log} ===="
+      puts File.read(cwd_diag_log)
+    end
     if cmd.exitstatus != 0
       Dir.glob("#{install_dir}/embedded/lib/ruby/gems/*/extensions/*/*/*/mkmf.log").each do |mkmf_log|
         puts "==== #{mkmf_log} ===="
