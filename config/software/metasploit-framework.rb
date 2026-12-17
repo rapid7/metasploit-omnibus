@@ -161,8 +161,16 @@ build do
   bundle_env = with_standard_compiler_flags(with_embedded_path)
   # Limit make parallelism on macOS to avoid a mini_portile2 race condition where
   # parallel make subprocesses collide creating the sqlite3 ports directory during
-  # native extension compilation (Error 71: EEXIST).
-  bundle_env['MAKE'] = mac_os_x? ? 'make' : 'make -j4'
+  # native extension compilation (Error 71: EEXIST). Limit it on Windows too -
+  # byebug's own Makefile (3 .c files) run under `make -j4` has failed with
+  # make reporting "Error 1" on 2 of the 3 compiles with zero gcc diagnostic
+  # output in between, the same "the command silently didn't produce its
+  # output" signature as mkmf's have_devel? check losing its post-link stat
+  # race. A previous --jobs=1 test only serialized bundler's own gem-level
+  # installs; make's internal -j4 was never actually reduced, so parallel
+  # compilation within a single gem's extconf-generated Makefile was never
+  # ruled out as a contributor.
+  bundle_env['MAKE'] = mac_os_x? ? 'make' : (windows? ? 'make -j1' : 'make -j4')
   bundle_env['BUNDLE_FORCE_RUBY_PLATFORM'] = 'true'
   if windows?
     # Gemfile.lock pins bigdecimal/json versions newer than the ones bundled
@@ -179,16 +187,20 @@ build do
   end
   # Across several Windows CI runs, bigdecimal (both the Ruby-bundled 4.0.1
   # and Gemfile.lock's pinned 4.1.1), json, byebug, and libyajl2 have each
-  # independently been the first native extension to fail - including with
-  # gem installation fully serialized (--jobs=1), ruling out a build race
-  # between gems. That points at mkmf's own compiler sanity check
-  # (have_devel?, a plain compile+link with no special flags) intermittently
-  # failing in a fresh ruby.exe subprocess, not a deterministic bug in any
-  # one gem's extconf.rb. A standalone direct-gcc compile of the exact failed
-  # check succeeds every time, so the compiler/flags/headers are fine - the
-  # failure is specific to mkmf's own invocation. Dump the real mkmf.log on
-  # failure (its command/output never otherwise reach CI output) instead of
-  # guessing further.
+  # independently been the first native extension to fail. bigdecimal/ffi/
+  # json have failed in mkmf's own have_devel? compiler sanity check; byebug/
+  # libyajl2 have gotten past that and failed instead in the real `make`
+  # compiling their C sources, with make reporting "Error 1" on some of the
+  # parallel compiles and zero gcc diagnostic output in between - the same
+  # "command silently didn't produce its output" signature either way. Both
+  # point at something losing a race under Windows CI's concurrent
+  # compilation rather than a deterministic bug in any one gem's extconf.rb
+  # or C sources (a standalone direct-gcc compile of bigdecimal's exact
+  # failed check succeeds every time). Serialize both bundler's own
+  # gem-level installs and each gem's internal `make` (see bundle_env[MAKE]
+  # above) on Windows to remove parallel compilation as a variable, and dump
+  # the real mkmf.log on failure (its command/output never otherwise reach
+  # CI output) instead of guessing further.
   block "bundle install, dumping mkmf.log on failure" do
     if windows?
       # mkmf's compiler sanity check (have_devel?) links a tiny conftest.exe
@@ -233,7 +245,8 @@ build do
     end
 
     bundle_bin = embedded_bin("bundle")
-    cmd = shellout("#{bundle_bin} install --jobs=4 --verbose", env: bundle_env, returns: [0, 5])
+    bundle_jobs = windows? ? 1 : 4
+    cmd = shellout("#{bundle_bin} install --jobs=#{bundle_jobs} --verbose", env: bundle_env, returns: [0, 5])
     puts cmd.stdout
     puts cmd.stderr
     if cmd.exitstatus != 0
