@@ -238,8 +238,104 @@ build do
             $CXXFLAGS = "\#{$CXXFLAGS} -save-temps=obj"
             $LDFLAGS = $LDFLAGS.gsub(/-pipe\\b/, "").strip
 
+            # The exact same compile+link command, with the exact same gcc,
+            # succeeds every time invoked via a raw Win32 CreateProcessW call
+            # (what Mixlib::ShellOut/win32-process use) but fails silently
+            # every time invoked via Ruby's own Process.spawn/system/IO.popen
+            # - regardless of close_others, new_pgroup, explicit stdio
+            # redirection, or routing through a real cmd.exe shell, and
+            # regardless of how the calling ruby.exe process was itself
+            # spawned. Call CreateProcessW directly via Fiddle (stdlib, no
+            # gem needed) for mkmf's own compiler invocation instead of
+            # relying on Ruby's spawning for just this one call.
+            require "fiddle"
+            require "fiddle/import"
+
+            module Win32CreateProcess
+              extend Fiddle::Importer
+              dlload "kernel32.dll"
+
+              typealias "DWORD", "unsigned int"
+              typealias "HANDLE", "void*"
+              typealias "LPWSTR", "void*"
+              typealias "LPCWSTR", "void*"
+              typealias "LPVOID", "void*"
+              typealias "BOOL", "int"
+              typealias "WORD", "unsigned short"
+
+              STARTUPINFOW = struct [
+                "DWORD cb",
+                "LPWSTR lpReserved",
+                "LPWSTR lpDesktop",
+                "LPWSTR lpTitle",
+                "DWORD dwX",
+                "DWORD dwY",
+                "DWORD dwXSize",
+                "DWORD dwYSize",
+                "DWORD dwXCountChars",
+                "DWORD dwYCountChars",
+                "DWORD dwFillAttribute",
+                "DWORD dwFlags",
+                "WORD wShowWindow",
+                "WORD cbReserved2",
+                "LPVOID lpReserved2",
+                "HANDLE hStdInput",
+                "HANDLE hStdOutput",
+                "HANDLE hStdError",
+              ]
+
+              PROCESS_INFORMATION = struct [
+                "HANDLE hProcess",
+                "HANDLE hThread",
+                "DWORD dwProcessId",
+                "DWORD dwThreadId",
+              ]
+
+              extern "BOOL CreateProcessW(LPCWSTR, LPWSTR, void*, void*, BOOL, DWORD, LPVOID, LPCWSTR, void*, void*)"
+              extern "DWORD WaitForSingleObject(HANDLE, DWORD)"
+              extern "BOOL GetExitCodeProcess(HANDLE, void*)"
+              extern "BOOL CloseHandle(HANDLE)"
+              extern "HANDLE GetStdHandle(DWORD)"
+              extern "DWORD GetLastError()"
+
+              STARTF_USESTDHANDLES = 0x00000100
+              INFINITE = 0xFFFFFFFF
+              STD_INPUT_HANDLE  = 0xFFFFFFF6
+              STD_OUTPUT_HANDLE = 0xFFFFFFF5
+              STD_ERROR_HANDLE  = 0xFFFFFFF4
+
+              def self.run(command_line)
+                si = STARTUPINFOW.malloc(Fiddle::RUBY_FREE)
+                si.cb = STARTUPINFOW.size
+                si.dwFlags = STARTF_USESTDHANDLES
+                si.hStdInput = GetStdHandle(STD_INPUT_HANDLE)
+                si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE)
+                si.hStdError = GetStdHandle(STD_ERROR_HANDLE)
+
+                pi = PROCESS_INFORMATION.malloc(Fiddle::RUBY_FREE)
+
+                cmd_wstr = (command_line + "\\0").encode("UTF-16LE")
+                cmd_buf = Fiddle::Pointer.malloc(cmd_wstr.bytesize, Fiddle::RUBY_FREE)
+                cmd_buf[0, cmd_wstr.bytesize] = cmd_wstr
+
+                ok = CreateProcessW(nil, cmd_buf, nil, nil, 1, 0, nil, nil, si, pi)
+                raise "CreateProcessW failed, GetLastError=\#{GetLastError()}" if ok == 0
+
+                WaitForSingleObject(pi.hProcess, INFINITE)
+
+                exit_code_buf = Fiddle::Pointer.malloc(Fiddle::SIZEOF_INT, Fiddle::RUBY_FREE)
+                GetExitCodeProcess(pi.hProcess, exit_code_buf)
+                exit_code = exit_code_buf[0, Fiddle::SIZEOF_INT].unpack1("L")
+
+                CloseHandle(pi.hProcess)
+                CloseHandle(pi.hThread)
+
+                exit_code
+              end
+            end
+
             module MakeMakefile
-              alias_method :xsystem_without_cmd_shell_fix, :xsystem
+              alias_method :xsystem_without_createprocess_fix, :xsystem
 
               def xsystem(command, werror: false)
                 env, command = expand_command(command)
@@ -248,13 +344,22 @@ build do
                   if werror
                     result = nil
                     Logging.postpone do |log|
-                      output = IO.popen(env, ["cmd.exe", "/c", command], &:read)
+                      output = IO.popen(env, command, &:read)
                       result = ($?.success? and File.zero?(log.path))
                       output
                     end
                     result
                   else
-                    system(env, "cmd.exe", "/c", command)
+                    saved_env = {}
+                    env.each do |k, v|
+                      saved_env[k] = ENV[k]
+                      ENV[k] = v
+                    end
+                    begin
+                      Win32CreateProcess.run(command) == 0
+                    ensure
+                      saved_env.each { |k, v| ENV[k] = v }
+                    end
                   end
                 end
               end
