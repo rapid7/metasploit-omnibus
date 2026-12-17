@@ -192,7 +192,11 @@ build do
     # completely different process-spawning mechanism. Isolate that
     # variable directly: run the exact same full link command, from a
     # scratch directory, via shellout instead of Ruby, to see whether the
-    # spawning mechanism itself is what matters.
+    # spawning mechanism itself is what matters. Use gcc's absolute path -
+    # a bare "gcc" here previously resolved to a different, unrelated
+    # MinGW install already on the runner's PATH (C:\mingw64), not the
+    # embedded msys64 ucrt64 one bundle_env's PATH override is meant to
+    # take precedence for.
     block "Diagnostic: full link via Omnibus shellout instead of Ruby" do
       scratch_dir = "#{install_dir}/embedded/_link_diag"
       Dir.mkdir(scratch_dir) unless Dir.exist?(scratch_dir)
@@ -207,7 +211,8 @@ build do
         }
       C
       ruby_inc = "#{install_dir}/embedded/include/ruby-#{ruby_abi_version}"
-      link_cmd = "gcc -o conftest.exe -I#{ruby_inc}/x64-mingw-ucrt -I#{ruby_inc}/ruby/backward -I#{ruby_inc} -I. " \
+      gcc_abs = "#{msys64_dir}/ucrt64/bin/gcc.exe"
+      link_cmd = "\"#{gcc_abs}\" -o conftest.exe -I#{ruby_inc}/x64-mingw-ucrt -I#{ruby_inc}/ruby/backward -I#{ruby_inc} -I. " \
         "-D_WIN32_WINNT=0x0600 -D__MINGW_USE_VC2005_COMPAT -D_FILE_OFFSET_BITS=64 -O3 -fstack-protector-strong conftest.c " \
         "-L. -L#{install_dir}/embedded/lib -L. -pipe -s -fstack-protector-strong -lpthread -Wl,--no-as-needed " \
         "-lx64-ucrt-ruby340 -lshell32 -lws2_32 -liphlpapi -limagehlp -lshlwapi -lbcrypt"
