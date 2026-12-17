@@ -40,6 +40,8 @@ build do
 
   # TEMPORARY diagnostic: record the actual installed gcc/mingw-w64 toolchain
   # version, to compare against whatever was installed on a previous known-
-  # good build. Remove once no longer needed.
-  command "#{embedded_dir}/msys64/usr/bin/bash.exe -lc '/ucrt64/bin/gcc.exe --version; pacman -Q mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-crt-git mingw-w64-ucrt-x86_64-headers-git'", env: env
+  # good build. A successful command's stdout only streams at Omnibus's
+  # :debug log level, which doesn't show up in captured CI output - force it
+  # to :info so it's actually visible. Remove once no longer needed.
+  command "#{embedded_dir}/msys64/usr/bin/bash.exe -lc '/ucrt64/bin/gcc.exe --version; pacman -Q mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-crt-git mingw-w64-ucrt-x86_64-headers-git'", env: env, log_level: :info, live_stream: $stdout
 end
