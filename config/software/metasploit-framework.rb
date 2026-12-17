@@ -195,22 +195,24 @@ build do
     # points at process-tree depth/handle inheritance specifically; if
     # it ALSO fails, the problem is with the gcc/cc1 toolchain or this
     # runner's environment itself, unrelated to nesting depth.
-    begin
-      gcc_diag_dir = "#{install_dir}/_gcc_standalone_diag"
-      FileUtils.mkdir_p(gcc_diag_dir)
-      File.write("#{gcc_diag_dir}/conftest.c", "int main(void) { return 0; }\n")
-      gcc_diag_cmd = shellout(
-        "#{msys64_dir}/ucrt64/bin/gcc.exe -v -save-temps=obj -o conftest.exe conftest.c",
-        cwd: gcc_diag_dir,
-        returns: (0..255).to_a
-      )
-      puts "==== standalone gcc/cc1 diagnostic (outer Ruby, shellout) ===="
-      puts "exitstatus=#{gcc_diag_cmd.exitstatus}"
-      puts gcc_diag_cmd.stdout
-      puts gcc_diag_cmd.stderr
-      puts "conftest.exe exists? #{File.exist?("#{gcc_diag_dir}/conftest.exe")}"
-    rescue StandardError => e
-      puts "==== standalone gcc/cc1 diagnostic raised #{e.class}: #{e.message} ===="
+    block "standalone gcc/cc1 diagnostic" do
+      begin
+        gcc_diag_dir = "#{install_dir}/_gcc_standalone_diag"
+        FileUtils.mkdir_p(gcc_diag_dir)
+        File.write("#{gcc_diag_dir}/conftest.c", "int main(void) { return 0; }\n")
+        gcc_diag_cmd = shellout(
+          "#{msys64_dir}/ucrt64/bin/gcc.exe -v -save-temps=obj -o conftest.exe conftest.c",
+          cwd: gcc_diag_dir,
+          returns: (0..255).to_a
+        )
+        puts "==== standalone gcc/cc1 diagnostic (outer Ruby, shellout) ===="
+        puts "exitstatus=#{gcc_diag_cmd.exitstatus}"
+        puts gcc_diag_cmd.stdout
+        puts gcc_diag_cmd.stderr
+        puts "conftest.exe exists? #{File.exist?("#{gcc_diag_dir}/conftest.exe")}"
+      rescue StandardError => e
+        puts "==== standalone gcc/cc1 diagnostic raised #{e.class}: #{e.message} ===="
+      end
     end
   end
   # gcc's cc1->as handoff breaks silently (exit 1, zero diagnostic output)
