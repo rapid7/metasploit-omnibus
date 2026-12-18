@@ -180,6 +180,15 @@ build do
     # PATH, which normally requires `ridk enable` in the *same* process; we
     # never call that, so add them to this command's PATH directly instead.
     #
+    # Put WinLibs' GCC 13.2.0 (installed by ruby-windows-devkit.rb) ahead of
+    # MSYS2's own ucrt64/bin: MSYS2's current gcc (16.2.0) crashes cc1.exe
+    # with STATUS_ENTRYPOINT_NOT_FOUND on every invocation on this runner -
+    # confirmed as a gcc-version-specific regression (the last known-good
+    # build used gcc 14.2.0; WinLibs' matched, self-contained 13.2.0 build
+    # compiles successfully where MSYS2's current one doesn't). mkmf finds
+    # the compiler via a bare "gcc" on PATH, not an absolute path, so PATH
+    # order alone determines which one actually gets used.
+    #
     # Also strip any other mingw/ucrt64-looking bin dir already on PATH
     # (e.g. Git for Windows bundles its own ucrt64/usr bin dirs) rather than
     # just prepending ours in front of them: cc1.exe's own runtime DLLs
@@ -190,11 +199,13 @@ build do
     # crash with STATUS_ENTRYPOINT_NOT_FOUND (a documented MSYS2/mingw-w64
     # failure mode, see msys2/MINGW-packages#24355).
     msys64_dir = "#{install_dir}/embedded/msys64"
+    winlibs_bin = "#{install_dir}/embedded/winlibs-gcc/mingw64/bin"
     bundle_env.keys.select { |k| k =~ /\Apath\Z/i }.each do |path_key|
       other_dirs = bundle_env[path_key].split(File::PATH_SEPARATOR).reject do |dir|
         dir =~ /[\/\\](ucrt64|mingw64|mingw32|usr)[\/\\]bin\z/i
       end
       bundle_env[path_key] = ([
+        winlibs_bin,
         "#{msys64_dir}/ucrt64/bin",
         "#{msys64_dir}/usr/bin",
       ] + other_dirs).join(File::PATH_SEPARATOR)

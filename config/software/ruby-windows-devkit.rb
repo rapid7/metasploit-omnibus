@@ -45,38 +45,36 @@ build do
   # that's a no-op (--needed) if ridk already did its job.
   command "#{embedded_dir}/msys64/usr/bin/bash.exe -lc 'pacman --noconfirm -S --needed mingw-w64-ucrt-x86_64-toolchain'", env: env
 
-  # Every theory tried so far for cc1.exe's STATUS_ENTRYPOINT_NOT_FOUND
-  # crash from the MSYS2-provided toolchain has been directly disproven
-  # with hard evidence, not just ruled out by inference: no local file
-  # corruption (pacman -Qkk), every DLL it loads resolves to a real file,
-  # a corrected symbol diff shows every import it needs - including
-  # clock_gettime64 - actually exported where it looks (checked against
+  # Every theory tried for cc1.exe's STATUS_ENTRYPOINT_NOT_FOUND crash
+  # from the MSYS2-provided toolchain was directly disproven with hard
+  # evidence: no local file corruption (pacman -Qkk), every DLL it loads
+  # resolves to a real file, a corrected symbol diff shows every import
+  # it needs is actually exported where it looks (checked against
   # ucrtbase.dll/kernel32.dll/ws2_32.dll too, not just the mingw-side
   # DLLs), and disabling Windows Defender made no difference.
   #
-  # Checked the actual Jenkins build history (not just assuming): the
-  # last known-good build (#508, 2026-12-12) used mingw-w64-ucrt-x86_64-
-  # gcc 14.2.0. By the next build that got past the (separately already-
-  # fixed) pacman mirror-desync issue, MSYS2's live ucrt64 repo had moved
-  # to gcc 16.2.0 - a two-major-version jump in the few days between.
-  # This also reproduces on Jenkins' own Vagrant-based Windows VM, not
-  # just GitHub-hosted runners, ruling out a GitHub runner-image change
-  # as the cause. Other MSYS2 users have independently reported gcc
-  # 15.x/16.x crashing like this on Windows (msys2/MINGW-packages#24355,
-  # #27465 - the latter explicitly recommending a downgrade to 13.2.0 as
-  # "the most stable... currently on windows"), and gcc's own MSYS2
-  # package only retains its single latest build on the live mirror (no
-  # historical pinning possible, unlike crt/headers/winpthreads which
-  # keep dozens of old builds).
+  # Checked the actual Jenkins build history: the last known-good build
+  # (#508, 2026-12-12) used mingw-w64-ucrt-x86_64-gcc 14.2.0. By the next
+  # build that got past the (separately already-fixed) pacman mirror-
+  # desync issue, MSYS2's live ucrt64 repo had moved to gcc 16.2.0 - a
+  # two-major-version jump in the few days between. This also reproduces
+  # on Jenkins' own Vagrant-based Windows VM, not just GitHub-hosted
+  # runners, ruling out a GitHub runner-image change as the cause. Other
+  # MSYS2 users have independently reported gcc 15.x/16.x crashing like
+  # this on Windows (msys2/MINGW-packages#24355, #27465 - the latter
+  # recommending a downgrade to 13.2.0), and confirmed directly here: a
+  # self-contained GCC 13.2.0 UCRT build from WinLibs (a standalone,
+  # non-MSYS2 mingw-w64 distribution with its own matched runtime -
+  # https://winlibs.com) compiles a trivial program successfully on this
+  # exact runner, where MSYS2's gcc 16.2.0 crashes every time.
   #
-  # TEMPORARY diagnostic: test a self-contained GCC 13.2.0 UCRT build
-  # from WinLibs (a standalone, non-MSYS2 mingw-w64 distribution with its
-  # own matched runtime - https://winlibs.com) instead of MSYS2's pacman-
-  # managed one, to see if the crash is specific to MSYS2's newer gcc
-  # builds rather than something about this environment generally.
-  block "winlibs gcc 13.2.0 diagnostic" do
-    winlibs_dir = "#{install_dir}/_winlibs_gcc"
-    winlibs_zip = "#{install_dir}/_winlibs_gcc.zip"
+  # gcc's own MSYS2 package only retains its single latest build on the
+  # live mirror (unlike crt/headers/winpthreads, which keep dozens of old
+  # builds), so pinning an old MSYS2 gcc isn't viable - use WinLibs'
+  # self-contained build as the actual compiler instead.
+  block "Install WinLibs GCC 13.2.0 (replaces MSYS2's gcc for compiling)" do
+    winlibs_dir = "#{embedded_dir}/winlibs-gcc"
+    winlibs_zip = "#{install_dir}/winlibs-gcc.zip"
     winlibs_url = "https://github.com/brechtsanders/winlibs_mingw/releases/download/13.2.0posix-18.1.5-11.0.1-ucrt-r8/winlibs-x86_64-posix-seh-gcc-13.2.0-mingw-w64ucrt-11.0.1-r8.zip"
     winlibs_sha256 = "8332dbad378edc4b3defc46fca76087a980dec28010adeb39dd8f967c2e75dda"
 
@@ -88,20 +86,6 @@ build do
 
     FileUtils.mkdir_p(winlibs_dir)
     shellout!("powershell -Command \"Expand-Archive -Path '#{winlibs_zip}' -DestinationPath '#{winlibs_dir}' -Force\"")
-    winlibs_bin = "#{winlibs_dir}/mingw64/bin"
-
-    diag_dir = "#{install_dir}/_cc1_diag"
-    FileUtils.mkdir_p(diag_dir)
-    File.write("#{diag_dir}/conftest.c", "int main(void) { return 0; }\n")
-    diag_env = { "PATH" => "#{winlibs_bin}#{File::PATH_SEPARATOR}#{ENV['PATH']}" }
-
-    cmd = shellout(
-      "\"#{winlibs_bin}/gcc.exe\" -v -o conftest.exe conftest.c",
-      cwd: diag_dir, env: diag_env, returns: (0..255).to_a
-    )
-    puts "==== winlibs gcc 13.2.0 diagnostic: exitstatus=#{cmd.exitstatus} ===="
-    puts cmd.stdout
-    puts cmd.stderr
-    puts "conftest.exe exists? #{File.exist?("#{diag_dir}/conftest.exe")}"
+    File.delete(winlibs_zip)
   end
 end
