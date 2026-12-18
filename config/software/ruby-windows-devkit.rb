@@ -45,48 +45,52 @@ build do
   # that's a no-op (--needed) if ridk already did its job.
   command "#{embedded_dir}/msys64/usr/bin/bash.exe -lc 'pacman --noconfirm -S --needed mingw-w64-ucrt-x86_64-toolchain'", env: env
 
-  # The Windows build was last known-good on 2026-12-12 (Jenkins #508),
-  # days before this pipeline started forcing a full pacman database
-  # refresh (`-Syyuu` above, see rapid7/metasploit-omnibus#265's mirror-
-  # desync fix). Before that fix, a stale local database most likely kept
-  # CI from ever resolving past whatever mingw-w64-ucrt-x86_64-crt/
-  # headers/winpthreads snapshot predated 14.0.0.r777.g38da246f8
-  # (published 2026-12-03, re-packaged with no code change on 2026-12-07)
-  # - gcc itself hasn't changed since 2026-08-08, ruling it out as the
-  # trigger. With a full refresh now resolving straight to that r777
-  # snapshot, cc1.exe crashes on every invocation with
-  # STATUS_ENTRYPOINT_NOT_FOUND (0xC0000139) - a documented MSYS2/
-  # mingw-w64 Windows failure mode caused by a runtime DLL missing an
-  # export cc1.exe expects (see msys2/MINGW-packages#24355). `pacman -Qkk`
-  # confirms the installed files aren't locally corrupted - this is the
-  # published package itself. Downgrade to the prior snapshot,
-  # 14.0.0.r770.g7e515116e (published 2026-12-01, the last one old enough
-  # to plausibly match the last known-good build) until MSYS2 publishes a
-  # working snapshot newer than r777.
+  # Downgrading mingw-w64-ucrt-x86_64-{crt,headers,winpthreads,
+  # libwinpthread} together from the live r777.g38da246f8 snapshot back to
+  # the prior r770.g7e515116e one (confirmed via pacman's own log: all four
+  # actually downgraded this time, unlike an earlier attempt that silently
+  # skipped winpthreads over an unresolved libwinpthread version pin) did
+  # NOT fix cc1.exe's crash - it's identical either way. That rules out
+  # "this specific snapshot bump is the regression" as the explanation.
   #
-  # winpthreads is split into a dev package (winpthreads) and a runtime
-  # lib package (libwinpthread) with an exact-version dependency between
-  # them - pinning winpthreads alone left pacman unable to resolve that
-  # dependency, so it silently skipped the downgrade entirely and kept
-  # running against r777's libwinpthread-1.dll (confirmed: the first
-  # attempt at this pin still crashed identically). Pin libwinpthread too.
-  pinned_mingw_runtime_pkgs = %w[crt headers winpthreads libwinpthread].map do |pkg|
-    "https://repo.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-#{pkg}-14.0.0.r770.g7e515116e-1-any.pkg.tar.zst"
-  end
-  command "#{embedded_dir}/msys64/usr/bin/bash.exe -lc " \
-    "'pacman --noconfirm -U #{pinned_mingw_runtime_pkgs.join(' ')}'",
-    env: env, log_level: :info, live_stream: $stdout
+  # TEMPORARY diagnostic: get the actual missing symbol instead of guessing
+  # more version pins blind. cc1 exitstatus=-1073741511 (0xC0000139,
+  # STATUS_ENTRYPOINT_NOT_FOUND) means a DLL loaded but is missing an
+  # export cc1.exe's import table expects. Dump cc1.exe's own import table
+  # and, for each DLL it imports, enough of that DLL's real export table
+  # text to read directly - rather than relying on a regex guess against
+  # objdump's output format a second time.
+  block "cc1.exe crash diagnostic" do
+    diag_dir = "#{install_dir}/_cc1_diag"
+    FileUtils.mkdir_p(diag_dir)
+    File.write("#{diag_dir}/conftest.c", "int main(void) { return 0; }\n")
+    diag_env = {
+      "PATH" => "#{embedded_dir}/msys64/ucrt64/bin#{File::PATH_SEPARATOR}#{embedded_dir}/msys64/usr/bin#{File::PATH_SEPARATOR}#{ENV['PATH']}",
+    }
+    gcc = "#{embedded_dir}/msys64/ucrt64/bin/gcc.exe"
+    objdump = "#{embedded_dir}/msys64/ucrt64/bin/objdump.exe"
 
-  # Confirm the pin took and nothing else is locally corrupted against
-  # pacman's own package database (this would not have caught the r777
-  # issue above - it's a legitimate published package, not corruption -
-  # but it's cheap, useful signal for any future toolchain problem).
-  command "#{embedded_dir}/msys64/usr/bin/bash.exe -lc " \
-    "'pacman -Qkk mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-isl " \
-    "mingw-w64-ucrt-x86_64-gmp mingw-w64-ucrt-x86_64-mpc " \
-    "mingw-w64-ucrt-x86_64-mpfr mingw-w64-ucrt-x86_64-zstd " \
-    "mingw-w64-ucrt-x86_64-winpthreads mingw-w64-ucrt-x86_64-libwinpthread " \
-    "mingw-w64-ucrt-x86_64-zlib mingw-w64-ucrt-x86_64-crt " \
-    "mingw-w64-ucrt-x86_64-headers'",
-    env: env, returns: (0..255).to_a, log_level: :info, live_stream: $stdout
+    cc1_path = shellout("#{gcc} -print-prog-name=cc1", cwd: diag_dir, env: diag_env).stdout.strip
+    cc1_cmd = shellout(
+      "\"#{cc1_path}\" -E -quiet -D_REENTRANT conftest.c -o conftest.i",
+      cwd: diag_dir, env: diag_env, returns: (0..255).to_a
+    )
+    puts "==== cc1.exe diagnostic: exitstatus=#{cc1_cmd.exitstatus} ===="
+
+    import_dump = shellout("#{objdump} -p \"#{cc1_path}\"", cwd: diag_dir, env: diag_env).stdout
+    dll_names = import_dump.scan(/DLL Name:\s*(\S+)/i).flatten.uniq
+    puts "==== cc1.exe imports these DLLs: #{dll_names.inspect} ===="
+    puts "==== cc1.exe imports clock_gettime64? #{import_dump.include?('clock_gettime64')} ===="
+
+    search_dirs = [File.dirname(cc1_path), "#{embedded_dir}/msys64/ucrt64/bin", "#{embedded_dir}/msys64/usr/bin"]
+    dll_names.each do |dll|
+      dll_path = search_dirs.map { |d| File.join(d, dll) }.find { |p| File.exist?(p) }
+      next unless dll_path # system/ApiSet DLL, not file-resolvable
+
+      export_dump = shellout("#{objdump} -p \"#{dll_path}\"", cwd: diag_dir, env: diag_env).stdout
+      idx = export_dump.index(/\[Ordinal\/Name Pointer\] Table/) || 0
+      puts "==== #{dll} (#{dll_path}) has_clock_gettime64=#{export_dump.include?('clock_gettime64')} export table from byte #{idx} ===="
+      puts export_dump[idx, 6000]
+    end
+  end
 end
