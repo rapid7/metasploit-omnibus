@@ -116,4 +116,32 @@ build do
       FileUtils.cp(plain, prefixed) if File.exist?(plain) && !File.exist?(prefixed)
     end
   end
+
+  # TEMPORARY diagnostic + fix: the openssl and nokogiri gems fail with
+  # "checking for openssl/ssl.h... no" - that header was never found via
+  # msys64/ucrt64/include either (confirmed directly, ruling out "it was
+  # already there, something just stopped searching for it"). Make sure
+  # mingw-w64-ucrt-x86_64-openssl is actually installed via pacman
+  # (--needed makes this a no-op if it already is), then copy just its
+  # headers/import libs into install_dir/embedded/include and .../lib -
+  # the same directories every other gem's CFLAGS/LDFLAGS already safely
+  # reference - rather than adding a broad -L for the whole
+  # msys64/ucrt64/lib directory to global LDFLAGS (which regressed ffi
+  # and sqlite3 last time: the linker picked up MSYS2's own libmingw32.a
+  # from that directory ahead of WinLibs' matching one, the same
+  # CRT-mismatch signature as nokogiri's own undefined-reference errors).
+  command "#{embedded_dir}/msys64/usr/bin/bash.exe -lc 'pacman --noconfirm -S --needed mingw-w64-ucrt-x86_64-openssl'", env: env
+  block "Copy MSYS2 OpenSSL headers/import libs into embedded/{include,lib}" do
+    msys_ucrt64 = "#{embedded_dir}/msys64/ucrt64"
+    src_include = "#{msys_ucrt64}/include/openssl"
+    puts "==== #{src_include} exists? #{Dir.exist?(src_include)} ===="
+    if Dir.exist?(src_include)
+      FileUtils.mkdir_p("#{embedded_dir}/include/openssl")
+      Dir.glob("#{src_include}/*").each { |f| FileUtils.cp_r(f, "#{embedded_dir}/include/openssl/") }
+    end
+    lib_files = Dir.glob("#{msys_ucrt64}/lib/libssl*") + Dir.glob("#{msys_ucrt64}/lib/libcrypto*")
+    lib_files.each do |f|
+      FileUtils.cp(f, "#{embedded_dir}/lib/#{File.basename(f)}")
+    end
+  end
 end
