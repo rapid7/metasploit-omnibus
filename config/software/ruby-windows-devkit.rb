@@ -159,4 +159,47 @@ build do
       FileUtils.cp(f, "#{embedded_dir}/lib/#{File.basename(f)}")
     end
   end
+
+  # nokogiri's --use-system-libraries mode checks for these via plain
+  # have_library/have_header against whatever's already on CFLAGS/LDFLAGS
+  # (embedded/include, embedded/lib) before ever trying pkg-config, the
+  # same mechanism proven above for openssl. Two MSYS2 packaging quirks
+  # that plain dir_config/pkg-config wouldn't paper over on their own:
+  # zlib's import lib is named libzlib1.dll.a, not libz.a/libz.dll.a as
+  # have_library("z", ...) expects; libxml2's headers live a level deeper
+  # (include/libxml2/libxml/*.h) than the #include <libxml/parser.h>
+  # nokogiri's extconf uses. Rename/flatten on copy to match.
+  block "Copy MSYS2 zlib/libxml2/libxslt/libiconv headers/import libs into embedded/{include,lib} for nokogiri" do
+    msys_ucrt64 = "#{embedded_dir}/msys64/ucrt64"
+    embedded_include = "#{embedded_dir}/include"
+    embedded_lib = "#{embedded_dir}/lib"
+
+    FileUtils.cp("#{msys_ucrt64}/include/zlib.h", "#{embedded_include}/zlib.h")
+    FileUtils.cp("#{msys_ucrt64}/lib/libzlib1.dll.a", "#{embedded_lib}/libz.dll.a")
+
+    %w[iconv.h libcharset.h localcharset.h].each do |h|
+      FileUtils.cp("#{msys_ucrt64}/include/#{h}", "#{embedded_include}/#{h}")
+    end
+    Dir.glob(["#{msys_ucrt64}/lib/libiconv.*", "#{msys_ucrt64}/lib/libcharset.*"]).each do |f|
+      FileUtils.cp(f, "#{embedded_lib}/#{File.basename(f)}")
+    end
+
+    FileUtils.mkdir_p("#{embedded_include}/libxml")
+    Dir.glob("#{msys_ucrt64}/include/libxml2/libxml/*").each do |f|
+      FileUtils.cp(f, "#{embedded_include}/libxml/#{File.basename(f)}")
+    end
+    Dir.glob("#{msys_ucrt64}/lib/libxml2.*").each do |f|
+      FileUtils.cp(f, "#{embedded_lib}/#{File.basename(f)}")
+    end
+
+    %w[libxslt libexslt].each do |name|
+      FileUtils.mkdir_p("#{embedded_include}/#{name}")
+      Dir.glob("#{msys_ucrt64}/include/#{name}/*").each do |f|
+        FileUtils.cp(f, "#{embedded_include}/#{name}/#{File.basename(f)}")
+      end
+    end
+    Dir.glob(["#{msys_ucrt64}/lib/libxslt.*", "#{msys_ucrt64}/lib/libexslt.*"]).each do |f|
+      FileUtils.cp(f, "#{embedded_lib}/#{File.basename(f)}")
+    end
+  end
 end
