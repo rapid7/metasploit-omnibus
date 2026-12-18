@@ -158,6 +158,15 @@ build do
 
   bundle "version", env: env
   bundle "config set force_ruby_platform true", env: env
+  if windows?
+    # Bypass whatever is preventing the openssl gem's extconf.rb from
+    # picking up embedded/include/openssl/ssl.h via CFLAGS alone (that
+    # header demonstrably exists there - see ruby-windows-devkit.rb -
+    # yet the gem's own mkmf checks still report it missing). dir_config
+    # is the official, first-checked mechanism in extconf.rb for this
+    # exact purpose, independent of CFLAGS/LDFLAGS inheritance.
+    bundle "config set build.openssl --with-openssl-dir=#{install_dir}/embedded", env: env
+  end
   bundle_env = with_standard_compiler_flags(with_embedded_path)
   # Limit make parallelism on macOS to avoid a mini_portile2 race condition where
   # parallel make subprocesses collide creating the sqlite3 ports directory during
