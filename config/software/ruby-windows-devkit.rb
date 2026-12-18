@@ -82,15 +82,32 @@ build do
     puts "==== cc1.exe imports these DLLs: #{dll_names.inspect} ===="
     puts "==== cc1.exe imports clock_gettime64? #{import_dump.include?('clock_gettime64')} ===="
 
+    # Real row format confirmed from a raw sample: vma(hex) ordinal(hex or
+    # literal "<none>") hint(hex) name - one import function name per DLL
+    # section.
+    imports_by_dll = {}
+    import_dump.split(/(?=DLL Name:\s*\S+)/).each do |section|
+      m = section.match(/DLL Name:\s*(\S+)/)
+      next unless m
+      funcs = section.scan(/^\s*[0-9a-fA-F]+\s+(?:[0-9a-fA-F]+|<none>)\s+[0-9a-fA-F]+\s+([A-Za-z_][\w.]*)\s*$/).flatten
+      imports_by_dll[m[1]] = funcs
+    end
+
     search_dirs = [File.dirname(cc1_path), "#{embedded_dir}/msys64/ucrt64/bin", "#{embedded_dir}/msys64/usr/bin"]
     dll_names.each do |dll|
       dll_path = search_dirs.map { |d| File.join(d, dll) }.find { |p| File.exist?(p) }
       next unless dll_path # system/ApiSet DLL, not file-resolvable
 
       export_dump = shellout("#{objdump} -p \"#{dll_path}\"", cwd: diag_dir, env: diag_env).stdout
-      idx = export_dump.index(/\[Ordinal\/Name Pointer\] Table/) || 0
-      puts "==== #{dll} (#{dll_path}) has_clock_gettime64=#{export_dump.include?('clock_gettime64')} export table from byte #{idx} ===="
-      puts export_dump[idx, 6000]
+      # Real row format confirmed from a raw sample:
+      #   [   0] +base[   1]  0000 __gmp_0
+      # i.e. [index] +base[ordinal] hint name - NOT the bare "[n] name"
+      # shape an earlier attempt at this same diff assumed, which is why
+      # that attempt always reported 0 exported symbols for every DLL.
+      exported = export_dump.scan(/^\s*\[\s*\d+\]\s+\+base\[\s*\d+\]\s+[0-9a-fA-F]+\s+([A-Za-z_][\w.]*)\s*$/).flatten
+      funcs = imports_by_dll[dll] || []
+      missing = funcs.reject { |f| exported.include?(f) }
+      puts "#{dll}: #{funcs.size} imported, #{exported.size} exported, #{missing.size} NOT found: #{missing.inspect}"
     end
   end
 end
