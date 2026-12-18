@@ -87,5 +87,18 @@ build do
     FileUtils.mkdir_p(winlibs_dir)
     shellout!("powershell -Command \"Expand-Archive -Path '#{winlibs_zip}' -DestinationPath '#{winlibs_dir}' -Force\"")
     File.delete(winlibs_zip)
+
+    # Native extensions compiled with WinLibs' gcc need WinLibs' own
+    # runtime DLLs (libwinpthread-1.dll, libgcc_s_seh-1.dll, etc) to
+    # actually load afterwards, not just to link against - Ruby's own
+    # DLL search (AddDllDirectory-based, registered by ruby_installer/
+    # runtime for MSYS2's ucrt64/bin specifically) doesn't know about
+    # winlibs_bin at all. embedded/bin is always on the search path for
+    # anything this Ruby loads, so copy them there directly instead of
+    # relying on PATH ordering surviving through every nested process.
+    FileUtils.mkdir_p("#{embedded_dir}/bin")
+    Dir.glob("#{winlibs_dir}/mingw64/bin/*.dll").each do |dll|
+      FileUtils.cp(dll, "#{embedded_dir}/bin/#{File.basename(dll)}")
+    end
   end
 end
