@@ -228,6 +228,21 @@ build do
         ruby_installer_runtime_marker,
       ] + other_dirs).join(File::PATH_SEPARATOR)
     end
+
+    # openssl/nokogiri gems still fail to find openssl/ssl.h even though
+    # CFLAGS already has -I#{install_dir}/embedded/include: that -I was
+    # never what made it findable in the first place. gcc implicitly
+    # searches its own sysroot-relative "include"/"lib" dirs with no -I/-L
+    # needed at all - MSYS2's gcc's own sysroot is msys64/ucrt64, which
+    # bundles its own openssl/libxml2 *-devel headers via pacman as part
+    # of the toolchain group. Swapping the compiler executable to WinLibs
+    # (a different installation, with its own different, bare sysroot)
+    # silently lost that implicit search path, since nothing ever added
+    # it explicitly. Add it explicitly now so it doesn't matter which
+    # gcc.exe's own sysroot would've provided it.
+    bundle_env['CFLAGS'] = "#{bundle_env['CFLAGS']} -I#{msys64_dir}/ucrt64/include"
+    bundle_env['CPPFLAGS'] = "#{bundle_env['CPPFLAGS']} -I#{msys64_dir}/ucrt64/include"
+    bundle_env['LDFLAGS'] = "#{bundle_env['LDFLAGS']} -L#{msys64_dir}/ucrt64/lib"
   end
   block "bundle install, dumping mkmf.log on failure" do
     bundle_bin = embedded_bin("bundle")
