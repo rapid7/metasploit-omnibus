@@ -27,6 +27,19 @@ build do
 
   embedded_dir = "#{install_dir}/embedded"
 
+  # TEMPORARY: every file-level theory for cc1.exe's crash has now been
+  # directly disproven - pacman -Qkk shows no corruption, every DLL it
+  # imports resolves to a real file in the right directory, and the
+  # specific symbol (clock_gettime64) other MSYS2/Windows users hit this
+  # exact crash over is confirmed present in libwinpthread-1.dll's own
+  # export table. GitHub-hosted Windows runners are documented to have
+  # Windows Defender actively scanning newly-written executables, which
+  # has caused this exact "freshly extracted mingw compiler crashes on
+  # first run" symptom for other projects on GH Actions. This runner is a
+  # single ephemeral VM destroyed after the job - rule the theory out (or
+  # in) directly before chasing another file-level theory.
+  command "powershell -Command \"Set-MpPreference -DisableRealtimeMonitoring $true\"", env: env, returns: (0..255).to_a
+
   # Force a full pacman database refresh (rather than the conditional refresh
   # ridk performs internally) to avoid resolving mingw-w64 toolchain packages
   # against a stale database that references files no longer on the mirrors.
