@@ -166,6 +166,12 @@ build do
     # is the official, first-checked mechanism in extconf.rb for this
     # exact purpose, independent of CFLAGS/LDFLAGS inheritance.
     bundle "config set build.openssl --with-openssl-dir=#{install_dir}/embedded", env: env
+    # nokogiri's vendored libxml2 build (via mini_portile2) fails to link
+    # its bundled xmllint.exe against WinLibs' gcc with a CRT-mismatch
+    # ("undefined reference to '__native_startup_state'" etc from crt2.o) -
+    # use MSYS2's own libxml2/libxslt/zlib/libiconv instead of building
+    # vendored copies (see ruby-windows-devkit.rb for the packages/headers).
+    bundle "config set build.nokogiri --use-system-libraries", env: env
   end
   bundle_env = with_standard_compiler_flags(with_embedded_path)
   # Limit make parallelism on macOS to avoid a mini_portile2 race condition where
@@ -237,6 +243,9 @@ build do
         ruby_installer_runtime_marker,
       ] + other_dirs).join(File::PATH_SEPARATOR)
     end
+    # So pkg-config (invoked by nokogiri's --use-system-libraries extconf)
+    # finds MSYS2's libxml2/libxslt/zlib/libiconv .pc files.
+    bundle_env['PKG_CONFIG_PATH'] = "#{msys64_dir}/ucrt64/lib/pkgconfig"
   end
   block "bundle install, dumping mkmf.log on failure" do
     bundle_bin = embedded_bin("bundle")

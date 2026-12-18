@@ -131,6 +131,17 @@ build do
   # from that directory ahead of WinLibs' matching one, the same
   # CRT-mismatch signature as nokogiri's own undefined-reference errors).
   command "#{embedded_dir}/msys64/usr/bin/bash.exe -lc 'pacman --noconfirm -S --needed mingw-w64-ucrt-x86_64-openssl'", env: env
+
+  # nokogiri's own vendored libxml2 build (via mini_portile2) fails to link
+  # its bundled xmllint.exe test program against WinLibs' gcc with
+  # "undefined reference to '__native_startup_state'"/'__mingw_app_type'
+  # etc from crt2.o - a CRT-mismatch signature unrelated to the broad -L
+  # regression ruled out elsewhere in this file, since libxml2's own
+  # CFLAGS/LDFLAGS never reference msys64 at all. Side-step the vendored
+  # build entirely: install MSYS2's own libxml2/libxslt/zlib/libiconv (with
+  # matching pkg-config files) and point nokogiri at them via
+  # --use-system-libraries instead.
+  command "#{embedded_dir}/msys64/usr/bin/bash.exe -lc 'pacman --noconfirm -S --needed mingw-w64-ucrt-x86_64-libxml2 mingw-w64-ucrt-x86_64-libxslt mingw-w64-ucrt-x86_64-zlib mingw-w64-ucrt-x86_64-libiconv mingw-w64-ucrt-x86_64-pkgconf'", env: env
   block "Copy MSYS2 OpenSSL headers/import libs into embedded/{include,lib}" do
     msys_ucrt64 = "#{embedded_dir}/msys64/ucrt64"
     src_include = "#{msys_ucrt64}/include/openssl"
