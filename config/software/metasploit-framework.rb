@@ -269,23 +269,32 @@ build do
     # We copy them to embedded/bin (which is in PATH) before deleting msys64.
     msys_ucrt64_bin = "#{install_dir}/embedded/msys64/ucrt64/bin"
     block "Copy MSYS2 runtime DLLs to embedded/bin" do
-      # Use the OpenSSL 3 pair that linked the Bundler gem, not PostgreSQL's older pair.
-      required_dlls = %w[
-        libcrypto-3-x64.dll
-        libssl-3-x64.dll
-        libxml2-2.dll
-        libiconv-2.dll
-        liblzma-5.dll
+      # Match by library stem rather than exact filename - MSYS2's rolling
+      # ucrt64 repo bumps DLL soname suffixes over time (e.g. openssl's
+      # libssl-3-x64.dll became libssl-4-x64.dll, and libxml2-2.dll became
+      # libxml2-16.dll, between earlier commits on this branch and now), so
+      # a hardcoded exact name silently goes stale. libxslt/libexslt are
+      # new here since nokogiri now links against system libxml2/libxslt
+      # (see ruby-windows-devkit.rb) instead of building its own.
+      required_dll_globs = %w[
+        libcrypto-*-x64.dll
+        libssl-*-x64.dll
+        libxml2-*.dll
+        libxslt-*.dll
+        libexslt-*.dll
+        libiconv-*.dll
+        libcharset-*.dll
+        liblzma-*.dll
         zlib1.dll
-        libintl-8.dll
+        libintl-*.dll
       ]
       missing = []
-      required_dlls.each do |dll|
-        src = File.join(msys_ucrt64_bin, dll)
-        if File.exist?(src)
-          FileUtils.cp(src, "#{install_dir}/embedded/bin/#{dll}")
+      required_dll_globs.each do |pattern|
+        matches = Dir.glob(File.join(msys_ucrt64_bin, pattern))
+        if matches.empty?
+          missing << pattern
         else
-          missing << src
+          matches.each { |src| FileUtils.cp(src, "#{install_dir}/embedded/bin/#{File.basename(src)}") }
         end
       end
       raise "MSYS2 runtime DLLs not found:\n  #{missing.join("\n  ")}" if missing.any?
