@@ -134,12 +134,16 @@ build do
   block "Copy MSYS2 OpenSSL headers/import libs into embedded/{include,lib}" do
     msys_ucrt64 = "#{embedded_dir}/msys64/ucrt64"
     src_include = "#{msys_ucrt64}/include/openssl"
-    puts "==== #{src_include} exists? #{Dir.exist?(src_include)} ===="
-    if Dir.exist?(src_include)
+    src_files = Dir.exist?(src_include) ? Dir.glob("#{src_include}/*") : []
+    puts "==== #{src_include} exists? #{Dir.exist?(src_include)}, #{src_files.size} entries: #{src_files.first(10).inspect} ===="
+    if src_files.any?
       FileUtils.mkdir_p("#{embedded_dir}/include/openssl")
-      Dir.glob("#{src_include}/*").each { |f| FileUtils.cp_r(f, "#{embedded_dir}/include/openssl/") }
+      src_files.each { |f| FileUtils.cp_r(f, "#{embedded_dir}/include/openssl/") }
     end
+    puts "==== #{embedded_dir}/include/openssl/ssl.h exists after copy? #{File.exist?("#{embedded_dir}/include/openssl/ssl.h")} ===="
+
     lib_files = Dir.glob("#{msys_ucrt64}/lib/libssl*") + Dir.glob("#{msys_ucrt64}/lib/libcrypto*")
+    puts "==== #{msys_ucrt64}/lib libssl*/libcrypto* found: #{lib_files.inspect} ===="
     lib_files.each do |f|
       FileUtils.cp(f, "#{embedded_dir}/lib/#{File.basename(f)}")
     end
