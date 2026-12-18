@@ -46,93 +46,62 @@ build do
   command "#{embedded_dir}/msys64/usr/bin/bash.exe -lc 'pacman --noconfirm -S --needed mingw-w64-ucrt-x86_64-toolchain'", env: env
 
   # Every theory tried so far for cc1.exe's STATUS_ENTRYPOINT_NOT_FOUND
-  # crash has been directly disproven with hard evidence, not just ruled
-  # out by inference:
-  #   - Downgrading mingw-w64-ucrt-x86_64-{crt,headers,winpthreads,
-  #     libwinpthread} together from the live r777.g38da246f8 snapshot
-  #     back to the prior r770.g7e515116e one (pacman's own log confirmed
-  #     all four actually downgraded) didn't change the crash at all.
-  #   - pacman -Qkk shows no local file corruption.
-  #   - A corrected symbol diff (the regex below) shows every one of
-  #     cc1.exe's mingw-side imports (libgmp/libisl/libmpc/libmpfr/
-  #     libwinpthread/libz/libzstd) resolves cleanly with 0 missing
-  #     exports - including clock_gettime64, the specific symbol other
-  #     MSYS2/Windows users hit this exact crash over.
-  #   - Disabling Windows Defender real-time monitoring made no
-  #     difference either.
+  # crash from the MSYS2-provided toolchain has been directly disproven
+  # with hard evidence, not just ruled out by inference: no local file
+  # corruption (pacman -Qkk), every DLL it loads resolves to a real file,
+  # a corrected symbol diff shows every import it needs - including
+  # clock_gettime64 - actually exported where it looks (checked against
+  # ucrtbase.dll/kernel32.dll/ws2_32.dll too, not just the mingw-side
+  # DLLs), and disabling Windows Defender made no difference.
   #
-  # TEMPORARY diagnostic: the one part of cc1.exe's import table never
-  # actually checked yet is its 9 api-ms-win-crt-*.dll imports (Universal
-  # CRT) plus KERNEL32/WS2_32 - these are virtual ApiSet names with no
-  # resolvable file of their own, so every earlier pass silently skipped
-  # them. Resolve them to their real backing DLL (ucrtbase.dll, kernel32,
-  # ws2_32 in System32) and diff those too - if the actual Windows OS
-  # image's UCRT is older than what this gcc build was compiled to
-  # expect, that's an OS/runner-image mismatch, not an MSYS2 packaging
-  # problem at all.
-  block "cc1.exe crash diagnostic" do
+  # Checked the actual Jenkins build history (not just assuming): the
+  # last known-good build (#508, 2026-12-12) used mingw-w64-ucrt-x86_64-
+  # gcc 14.2.0. By the next build that got past the (separately already-
+  # fixed) pacman mirror-desync issue, MSYS2's live ucrt64 repo had moved
+  # to gcc 16.2.0 - a two-major-version jump in the few days between.
+  # This also reproduces on Jenkins' own Vagrant-based Windows VM, not
+  # just GitHub-hosted runners, ruling out a GitHub runner-image change
+  # as the cause. Other MSYS2 users have independently reported gcc
+  # 15.x/16.x crashing like this on Windows (msys2/MINGW-packages#24355,
+  # #27465 - the latter explicitly recommending a downgrade to 13.2.0 as
+  # "the most stable... currently on windows"), and gcc's own MSYS2
+  # package only retains its single latest build on the live mirror (no
+  # historical pinning possible, unlike crt/headers/winpthreads which
+  # keep dozens of old builds).
+  #
+  # TEMPORARY diagnostic: test a self-contained GCC 13.2.0 UCRT build
+  # from WinLibs (a standalone, non-MSYS2 mingw-w64 distribution with its
+  # own matched runtime - https://winlibs.com) instead of MSYS2's pacman-
+  # managed one, to see if the crash is specific to MSYS2's newer gcc
+  # builds rather than something about this environment generally.
+  block "winlibs gcc 13.2.0 diagnostic" do
+    winlibs_dir = "#{install_dir}/_winlibs_gcc"
+    winlibs_zip = "#{install_dir}/_winlibs_gcc.zip"
+    winlibs_url = "https://github.com/brechtsanders/winlibs_mingw/releases/download/13.2.0posix-18.1.5-11.0.1-ucrt-r8/winlibs-x86_64-posix-seh-gcc-13.2.0-mingw-w64ucrt-11.0.1-r8.zip"
+    winlibs_sha256 = "8332dbad378edc4b3defc46fca76087a980dec28010adeb39dd8f967c2e75dda"
+
+    shellout!("curl -fsSL -o \"#{winlibs_zip}\" \"#{winlibs_url}\"")
+    actual_sha256 = shellout("certutil -hashfile \"#{winlibs_zip}\" SHA256").stdout.lines[1]&.strip
+    unless actual_sha256 == winlibs_sha256
+      raise "winlibs zip sha256 mismatch: expected #{winlibs_sha256}, got #{actual_sha256.inspect}"
+    end
+
+    FileUtils.mkdir_p(winlibs_dir)
+    shellout!("powershell -Command \"Expand-Archive -Path '#{winlibs_zip}' -DestinationPath '#{winlibs_dir}' -Force\"")
+    winlibs_bin = "#{winlibs_dir}/mingw64/bin"
+
     diag_dir = "#{install_dir}/_cc1_diag"
     FileUtils.mkdir_p(diag_dir)
     File.write("#{diag_dir}/conftest.c", "int main(void) { return 0; }\n")
-    diag_env = {
-      "PATH" => "#{embedded_dir}/msys64/ucrt64/bin#{File::PATH_SEPARATOR}#{embedded_dir}/msys64/usr/bin#{File::PATH_SEPARATOR}#{ENV['PATH']}",
-    }
-    gcc = "#{embedded_dir}/msys64/ucrt64/bin/gcc.exe"
-    objdump = "#{embedded_dir}/msys64/ucrt64/bin/objdump.exe"
+    diag_env = { "PATH" => "#{winlibs_bin}#{File::PATH_SEPARATOR}#{ENV['PATH']}" }
 
-    cc1_path = shellout("#{gcc} -print-prog-name=cc1", cwd: diag_dir, env: diag_env).stdout.strip
-    cc1_cmd = shellout(
-      "\"#{cc1_path}\" -E -quiet -D_REENTRANT conftest.c -o conftest.i",
+    cmd = shellout(
+      "\"#{winlibs_bin}/gcc.exe\" -v -o conftest.exe conftest.c",
       cwd: diag_dir, env: diag_env, returns: (0..255).to_a
     )
-    puts "==== cc1.exe diagnostic: exitstatus=#{cc1_cmd.exitstatus} ===="
-
-    import_dump = shellout("#{objdump} -p \"#{cc1_path}\"", cwd: diag_dir, env: diag_env).stdout
-    dll_names = import_dump.scan(/DLL Name:\s*(\S+)/i).flatten.uniq
-    puts "==== cc1.exe imports these DLLs: #{dll_names.inspect} ===="
-    puts "==== cc1.exe imports clock_gettime64? #{import_dump.include?('clock_gettime64')} ===="
-
-    # Real row format confirmed from a raw sample: vma(hex) ordinal(hex or
-    # literal "<none>") hint(hex) name - one import function name per DLL
-    # section.
-    imports_by_dll = {}
-    import_dump.split(/(?=DLL Name:\s*\S+)/).each do |section|
-      m = section.match(/DLL Name:\s*(\S+)/)
-      next unless m
-      funcs = section.scan(/^\s*[0-9a-fA-F]+\s+(?:[0-9a-fA-F]+|<none>)\s+[0-9a-fA-F]+\s+([A-Za-z_][\w.]*)\s*$/).flatten
-      imports_by_dll[m[1]] = funcs
-    end
-
-    # api-ms-win-crt-*.dll are virtual ApiSet names with no real file of
-    # their own - Windows redirects them to ucrtbase.dll's actual
-    # implementation. An earlier pass over this diagnostic skipped these
-    # entirely ("not file-resolvable"), silently never checking the 9 CRT
-    # DLLs cc1.exe imports functions from - check ucrtbase.dll directly
-    # for those instead, and kernel32/ws2_32 for their real DLLs too.
-    search_dirs = [File.dirname(cc1_path), "#{embedded_dir}/msys64/ucrt64/bin", "#{embedded_dir}/msys64/usr/bin"]
-    system32 = "C:/Windows/System32"
-    dll_names.each do |dll|
-      real_dll = if dll =~ /\Aapi-ms-win-crt-/i
-                   "#{system32}/ucrtbase.dll"
-                 elsif dll =~ /\A(KERNEL32|WS2_32)\.dll\z/i
-                   "#{system32}/#{dll.downcase}"
-                 end
-      dll_path = real_dll && File.exist?(real_dll) ? real_dll : search_dirs.map { |d| File.join(d, dll) }.find { |p| File.exist?(p) }
-      unless dll_path
-        puts "#{dll}: no resolvable file found on disk at all"
-        next
-      end
-
-      export_dump = shellout("#{objdump} -p \"#{dll_path}\"", cwd: diag_dir, env: diag_env).stdout
-      # Real row format confirmed from a raw sample:
-      #   [   0] +base[   1]  0000 __gmp_0
-      # i.e. [index] +base[ordinal] hint name - NOT the bare "[n] name"
-      # shape an earlier attempt at this same diff assumed, which is why
-      # that attempt always reported 0 exported symbols for every DLL.
-      exported = export_dump.scan(/^\s*\[\s*\d+\]\s+\+base\[\s*\d+\]\s+[0-9a-fA-F]+\s+([A-Za-z_][\w.]*)\s*$/).flatten
-      funcs = imports_by_dll[dll] || []
-      missing = funcs.reject { |f| exported.include?(f) }
-      puts "#{dll} (#{dll_path}): #{funcs.size} imported, #{exported.size} exported, #{missing.size} NOT found: #{missing.inspect}"
-    end
+    puts "==== winlibs gcc 13.2.0 diagnostic: exitstatus=#{cmd.exitstatus} ===="
+    puts cmd.stdout
+    puts cmd.stderr
+    puts "conftest.exe exists? #{File.exist?("#{diag_dir}/conftest.exe")}"
   end
 end
