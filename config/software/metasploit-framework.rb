@@ -158,11 +158,34 @@ build do
 
   bundle "version", env: env
   bundle "config set force_ruby_platform true", env: env
+  if windows?
+    # Bypass whatever is preventing the openssl gem's extconf.rb from
+    # picking up embedded/include/openssl/ssl.h via CFLAGS alone (that
+    # header demonstrably exists there - see ruby-windows-devkit.rb -
+    # yet the gem's own mkmf checks still report it missing). dir_config
+    # is the official, first-checked mechanism in extconf.rb for this
+    # exact purpose, independent of CFLAGS/LDFLAGS inheritance.
+    bundle "config set build.openssl --with-openssl-dir=#{install_dir}/embedded", env: env
+    # nokogiri's vendored libxml2 build (via mini_portile2) fails to link
+    # its bundled xmllint.exe against WinLibs' gcc with a CRT-mismatch
+    # ("undefined reference to '__native_startup_state'" etc from crt2.o) -
+    # use MSYS2's own libxml2/libxslt/zlib/libiconv instead of building
+    # vendored copies (see ruby-windows-devkit.rb for the packages/headers).
+    bundle "config set build.nokogiri --use-system-libraries", env: env
+  end
   bundle_env = with_standard_compiler_flags(with_embedded_path)
   # Limit make parallelism on macOS to avoid a mini_portile2 race condition where
   # parallel make subprocesses collide creating the sqlite3 ports directory during
-  # native extension compilation (Error 71: EEXIST).
-  bundle_env['MAKE'] = mac_os_x? ? 'make' : 'make -j4'
+  # native extension compilation (Error 71: EEXIST). Limit it on Windows too -
+  # byebug's own Makefile (3 .c files) run under `make -j4` has failed with
+  # make reporting "Error 1" on 2 of the 3 compiles with zero gcc diagnostic
+  # output in between, the same "the command silently didn't produce its
+  # output" signature as mkmf's have_devel? check losing its post-link stat
+  # race. A previous --jobs=1 test only serialized bundler's own gem-level
+  # installs; make's internal -j4 was never actually reduced, so parallel
+  # compilation within a single gem's extconf-generated Makefile was never
+  # ruled out as a contributor.
+  bundle_env['MAKE'] = mac_os_x? ? 'make' : (windows? ? 'make -j1' : 'make -j4')
   bundle_env['BUNDLE_FORCE_RUBY_PLATFORM'] = 'true'
   if windows?
     # Gemfile.lock pins bigdecimal/json versions newer than the ones bundled
@@ -171,23 +194,73 @@ build do
     # the embedded Ruby. mkmf only finds gcc/make if msys64's bin dirs are on
     # PATH, which normally requires `ridk enable` in the *same* process; we
     # never call that, so add them to this command's PATH directly instead.
+    #
+    # Put WinLibs' GCC 13.2.0 (installed by ruby-windows-devkit.rb) ahead of
+    # MSYS2's own ucrt64/bin: MSYS2's current gcc (16.2.0) crashes cc1.exe
+    # with STATUS_ENTRYPOINT_NOT_FOUND on every invocation on this runner -
+    # confirmed as a gcc-version-specific regression (the last known-good
+    # build used gcc 14.2.0; WinLibs' matched, self-contained 13.2.0 build
+    # compiles successfully where MSYS2's current one doesn't). mkmf finds
+    # the compiler via a bare "gcc" on PATH, not an absolute path, so PATH
+    # order alone determines which one actually gets used.
+    #
+    # Also strip any other mingw/ucrt64-looking bin dir already on PATH
+    # (e.g. Git for Windows bundles its own ucrt64/usr bin dirs) rather than
+    # just prepending ours in front of them: cc1.exe's own runtime DLLs
+    # (libwinpthread, libisl, etc) live in ucrt64/bin alongside gcc.exe, but
+    # cc1.exe itself lives one level deeper and has no directory of its own
+    # on the search path, so it falls through to PATH to resolve them - a
+    # same-named but incompatible DLL earlier on PATH causes cc1.exe to
+    # crash with STATUS_ENTRYPOINT_NOT_FOUND (a documented MSYS2/mingw-w64
+    # failure mode, see msys2/MINGW-packages#24355).
+    #
+    # Putting winlibs_bin first here isn't enough on its own: the
+    # "ruby_installer/runtime" gem bundled with this Ruby auto-loads in
+    # *every* nested Ruby process (including the one bundler spawns to run
+    # each gem's extconf.rb) and unconditionally re-prepends its own
+    # "ruby_bin;mingw_bin;msys_bin" (backslash-joined) to ENV['PATH'] -
+    # unless that exact literal string is already present somewhere in
+    # PATH (see oneclick/rubyinstaller2's msys2_installation.rb,
+    # #enable_msys_apps: `if (path=vars.delete("PATH")) &&
+    # !ENV['PATH'].include?(path)`). Our own forward-slash entries never
+    # matched that check, so it kept winning and putting MSYS2's ucrt64
+    # ahead of winlibs_bin regardless of how we ordered things. Include
+    # that exact backslash-joined substring further down PATH so the
+    # check finds it and skips the override, leaving our ordering intact.
     msys64_dir = "#{install_dir}/embedded/msys64"
+    winlibs_bin = "#{install_dir}/embedded/winlibs-gcc/mingw64/bin"
+    ruby_installer_runtime_marker = [
+      "#{install_dir}/embedded/bin",
+      "#{msys64_dir}/ucrt64/bin",
+      "#{msys64_dir}/usr/bin",
+    ].join(";").gsub("/", "\\")
     bundle_env.keys.select { |k| k =~ /\Apath\Z/i }.each do |path_key|
-      bundle_env[path_key] = "#{msys64_dir}/ucrt64/bin#{File::PATH_SEPARATOR}#{msys64_dir}/usr/bin#{File::PATH_SEPARATOR}#{bundle_env[path_key]}"
+      other_dirs = bundle_env[path_key].split(File::PATH_SEPARATOR).reject do |dir|
+        dir =~ /[\/\\](ucrt64|mingw64|mingw32|usr)[\/\\]bin\z/i
+      end
+      bundle_env[path_key] = ([
+        winlibs_bin,
+        ruby_installer_runtime_marker,
+      ] + other_dirs).join(File::PATH_SEPARATOR)
+    end
+    # So pkg-config (invoked by nokogiri's --use-system-libraries extconf)
+    # finds MSYS2's libxml2/libxslt/zlib/libiconv .pc files.
+    bundle_env['PKG_CONFIG_PATH'] = "#{msys64_dir}/ucrt64/lib/pkgconfig"
+  end
+  block "bundle install, dumping mkmf.log on failure" do
+    bundle_bin = embedded_bin("bundle")
+    begin
+      cmd = shellout!("#{bundle_bin} install --jobs=4 --verbose", env: bundle_env)
+      puts cmd.stdout
+      puts cmd.stderr
+    rescue Omnibus::CommandFailed
+      Dir.glob("#{install_dir}/embedded/lib/ruby/gems/*/extensions/*/*/*/mkmf.log").each do |mkmf_log|
+        puts "==== #{mkmf_log} ===="
+        puts File.read(mkmf_log)
+      end
+      raise
     end
   end
-  # Across several Windows CI runs, bigdecimal (both the Ruby-bundled 4.0.1
-  # and Gemfile.lock's pinned 4.1.1), json, byebug, and libyajl2 have each
-  # independently been the first native extension to fail - including with
-  # gem installation fully serialized (--jobs=1), ruling out a build race
-  # between gems. That points at mkmf's own compiler sanity check
-  # (have_devel?, a plain compile+link with no special flags) intermittently
-  # failing in a fresh ruby.exe subprocess, not a deterministic bug in any
-  # one gem's extconf.rb. Rely on Omnibus's own build_retries (see
-  # omnibus.rb) to retry the whole bundle install on failure instead of
-  # continuing to chase an exact cause for what looks like CI-environment
-  # flakiness (e.g. antivirus scanning interfering with conftest.exe).
-  bundle "install --jobs=4 --verbose", env: bundle_env
 
   if windows?
     # Copy required runtime DLLs from MSYS2 ucrt64 to embedded/bin.
@@ -196,23 +269,32 @@ build do
     # We copy them to embedded/bin (which is in PATH) before deleting msys64.
     msys_ucrt64_bin = "#{install_dir}/embedded/msys64/ucrt64/bin"
     block "Copy MSYS2 runtime DLLs to embedded/bin" do
-      # Use the OpenSSL 3 pair that linked the Bundler gem, not PostgreSQL's older pair.
-      required_dlls = %w[
-        libcrypto-3-x64.dll
-        libssl-3-x64.dll
-        libxml2-2.dll
-        libiconv-2.dll
-        liblzma-5.dll
+      # Match by library stem rather than exact filename - MSYS2's rolling
+      # ucrt64 repo bumps DLL soname suffixes over time (e.g. openssl's
+      # libssl-3-x64.dll became libssl-4-x64.dll, and libxml2-2.dll became
+      # libxml2-16.dll, between earlier commits on this branch and now), so
+      # a hardcoded exact name silently goes stale. libxslt/libexslt are
+      # new here since nokogiri now links against system libxml2/libxslt
+      # (see ruby-windows-devkit.rb) instead of building its own.
+      required_dll_globs = %w[
+        libcrypto-*-x64.dll
+        libssl-*-x64.dll
+        libxml2-*.dll
+        libxslt-*.dll
+        libexslt-*.dll
+        libiconv-*.dll
+        libcharset-*.dll
+        liblzma-*.dll
         zlib1.dll
-        libintl-8.dll
+        libintl-*.dll
       ]
       missing = []
-      required_dlls.each do |dll|
-        src = File.join(msys_ucrt64_bin, dll)
-        if File.exist?(src)
-          FileUtils.cp(src, "#{install_dir}/embedded/bin/#{dll}")
+      required_dll_globs.each do |pattern|
+        matches = Dir.glob(File.join(msys_ucrt64_bin, pattern))
+        if matches.empty?
+          missing << pattern
         else
-          missing << src
+          matches.each { |src| FileUtils.cp(src, "#{install_dir}/embedded/bin/#{File.basename(src)}") }
         end
       end
       raise "MSYS2 runtime DLLs not found:\n  #{missing.join("\n  ")}" if missing.any?
