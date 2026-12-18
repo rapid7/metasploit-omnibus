@@ -100,5 +100,20 @@ build do
     Dir.glob("#{winlibs_dir}/mingw64/bin/*.dll").each do |dll|
       FileUtils.cp(dll, "#{embedded_dir}/bin/#{File.basename(dll)}")
     end
+
+    # WinLibs only ships plain tool names (gcc.exe, ar.exe, ...), not the
+    # triple-prefixed aliases (x86_64-w64-mingw32-gcc.exe, ...) MSYS2's
+    # ucrt64 toolchain also provides for cross-compilation convenience.
+    # Gems with autotools-based vendored builds (e.g. nokogiri's bundled
+    # zlib via mini_portile2) invoke the triple-prefixed name directly,
+    # which only resolves in msys64/ucrt64/bin - silently falling back to
+    # MSYS2's broken gcc for just that one build step. Add matching
+    # aliases here so every tool name resolves to the same toolchain.
+    winlibs_bin = "#{winlibs_dir}/mingw64/bin"
+    %w[gcc g++ cc c++ ar as ld nm objcopy objdump ranlib strip windres dlltool size strings readelf gcov].each do |tool|
+      plain = "#{winlibs_bin}/#{tool}.exe"
+      prefixed = "#{winlibs_bin}/x86_64-w64-mingw32-#{tool}.exe"
+      FileUtils.cp(plain, prefixed) if File.exist?(plain) && !File.exist?(prefixed)
+    end
   end
 end
