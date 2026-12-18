@@ -198,16 +198,34 @@ build do
     # same-named but incompatible DLL earlier on PATH causes cc1.exe to
     # crash with STATUS_ENTRYPOINT_NOT_FOUND (a documented MSYS2/mingw-w64
     # failure mode, see msys2/MINGW-packages#24355).
+    #
+    # Putting winlibs_bin first here isn't enough on its own: the
+    # "ruby_installer/runtime" gem bundled with this Ruby auto-loads in
+    # *every* nested Ruby process (including the one bundler spawns to run
+    # each gem's extconf.rb) and unconditionally re-prepends its own
+    # "ruby_bin;mingw_bin;msys_bin" (backslash-joined) to ENV['PATH'] -
+    # unless that exact literal string is already present somewhere in
+    # PATH (see oneclick/rubyinstaller2's msys2_installation.rb,
+    # #enable_msys_apps: `if (path=vars.delete("PATH")) &&
+    # !ENV['PATH'].include?(path)`). Our own forward-slash entries never
+    # matched that check, so it kept winning and putting MSYS2's ucrt64
+    # ahead of winlibs_bin regardless of how we ordered things. Include
+    # that exact backslash-joined substring further down PATH so the
+    # check finds it and skips the override, leaving our ordering intact.
     msys64_dir = "#{install_dir}/embedded/msys64"
     winlibs_bin = "#{install_dir}/embedded/winlibs-gcc/mingw64/bin"
+    ruby_installer_runtime_marker = [
+      "#{install_dir}/embedded/bin",
+      "#{msys64_dir}/ucrt64/bin",
+      "#{msys64_dir}/usr/bin",
+    ].join(";").gsub("/", "\\")
     bundle_env.keys.select { |k| k =~ /\Apath\Z/i }.each do |path_key|
       other_dirs = bundle_env[path_key].split(File::PATH_SEPARATOR).reject do |dir|
         dir =~ /[\/\\](ucrt64|mingw64|mingw32|usr)[\/\\]bin\z/i
       end
       bundle_env[path_key] = ([
         winlibs_bin,
-        "#{msys64_dir}/ucrt64/bin",
-        "#{msys64_dir}/usr/bin",
+        ruby_installer_runtime_marker,
       ] + other_dirs).join(File::PATH_SEPARATOR)
     end
   end
