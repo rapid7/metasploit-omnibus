@@ -8,6 +8,35 @@ def has_windows_metasploit_framework_repo?
   windows? && File.exist?('../metasploit-framework') && File.expand_path(File.join(Dir.pwd, "..", "metasploit-framework")) != "c:/metasploit-framework"
 end
 
+# Copies DLLs matching the given glob patterns from MSYS2's ucrt64/bin into
+# embedded/bin, overwriting whatever's already there - e.g. PostgreSQL
+# ships its own, older copies of some of these same DLLs (see the two
+# call sites below).
+#
+# Matched by glob rather than exact filename: MSYS2's ucrt64 repo is a
+# rolling mirror that bumps DLL soname suffixes as packages get rebuilt
+# upstream (e.g. OpenSSL's libssl-3-x64.dll vs libssl-4-x64.dll), so a
+# pinned exact name would silently go stale.
+#
+# A lambda, not `def`: the call sites below run inside `block do ... end`,
+# where `self` is an Omnibus::Builder instance, so a `def` here would
+# define the method on this file's Software instance instead - invisible
+# from the block. A lambda in a local variable is a closure and stays
+# reachable regardless of what `self` is.
+copy_msys2_runtime_dlls = lambda do |install_dir, dll_globs|
+  msys_ucrt64_bin = "#{install_dir}/embedded/msys64/ucrt64/bin"
+  missing = []
+  dll_globs.each do |pattern|
+    matches = Dir.glob(File.join(msys_ucrt64_bin, pattern))
+    if matches.empty?
+      missing << File.join(msys_ucrt64_bin, pattern)
+    else
+      matches.each { |src| FileUtils.cp(src, "#{install_dir}/embedded/bin/#{File.basename(src)}") }
+    end
+  end
+  raise "MSYS2 runtime DLLs not found:\n  #{missing.join("\n  ")}" if missing.any?
+end
+
 if linux? && File.exist?("/metasploit-framework")
   # supply current version of metasploit-framework at root of filesystem
   source path: "/metasploit-framework"
@@ -158,6 +187,17 @@ build do
 
   bundle "version", env: env
   bundle "config set force_ruby_platform true", env: env
+  if windows?
+    # The openssl gem's extconf.rb checks dir_config unconditionally -
+    # point it at where ruby-windows-devkit.rb copies MSYS2's openssl
+    # headers/import libs.
+    bundle "config set build.openssl --with-openssl-dir=#{install_dir}/embedded", env: env
+    # Build nokogiri against MSYS2's own libxml2/libxslt/zlib/libiconv
+    # (installed, and copied into embedded/{include,lib}, by
+    # ruby-windows-devkit.rb) instead of its vendored mini_portile2
+    # build of the same libraries.
+    bundle "config set build.nokogiri --use-system-libraries", env: env
+  end
   bundle_env = with_standard_compiler_flags(with_embedded_path)
   # Limit make parallelism on macOS to avoid a mini_portile2 race condition where
   # parallel make subprocesses collide creating the sqlite3 ports directory during
@@ -174,6 +214,32 @@ build do
     msys64_dir = "#{install_dir}/embedded/msys64"
     bundle_env.keys.select { |k| k =~ /\Apath\Z/i }.each do |path_key|
       bundle_env[path_key] = "#{msys64_dir}/ucrt64/bin#{File::PATH_SEPARATOR}#{msys64_dir}/usr/bin#{File::PATH_SEPARATOR}#{bundle_env[path_key]}"
+    end
+    # So pkg-config (invoked by nokogiri's --use-system-libraries extconf)
+    # can also find MSYS2's libxml2/libxslt/zlib/libiconv .pc files, on
+    # top of the embedded/lib/pkgconfig with_standard_compiler_flags already set.
+    bundle_env['PKG_CONFIG_PATH'] = "#{msys64_dir}/ucrt64/lib/pkgconfig#{File::PATH_SEPARATOR}#{bundle_env['PKG_CONFIG_PATH']}"
+
+    # `postgresql-windows`'s own build step (which runs before this one)
+    # copies its entire bundled bin/ dir - including its own
+    # libwinpthread-1.dll/libzstd.dll - into embedded/bin. RubyInstaller's
+    # "ruby_installer/runtime" gem (loaded in every nested Ruby process
+    # bundler spawns to run each gem's extconf.rb) rewrites PATH to put
+    # embedded/bin *ahead of* embedded/msys64/ucrt64/bin. cc1.exe (gcc's
+    # compiler core) has no directory of its own on that search path, so
+    # it resolves libwinpthread-1.dll/libzstd.dll via PATH - finding
+    # PostgreSQL's copies first. If those happen to be missing an export
+    # the installed gcc's cc1.exe needs, cc1.exe crashes with
+    # STATUS_ENTRYPOINT_NOT_FOUND on every compile.
+    #
+    # Overwrite PostgreSQL's copies with MSYS2's own matching ones before
+    # bundle install ever runs, so the compiler's own runtime dependencies
+    # are correct regardless of which directory ends up first on PATH.
+    # Mirrors the copy done further below for the packaged runtime's own
+    # DLLs, just earlier - gems like nokogiri/eventmachine would hit the
+    # same shadowing problem once they link, after bundle install.
+    block "Copy MSYS2 runtime DLLs to embedded/bin (pre bundle install)" do
+      copy_msys2_runtime_dlls.call(install_dir, %w[libwinpthread-*.dll libzstd.dll])
     end
   end
   # Across several Windows CI runs, bigdecimal (both the Ruby-bundled 4.0.1
@@ -194,28 +260,26 @@ build do
     # Native gems (nokogiri, eventmachine, etc.) link against MSYS2's ucrt64
     # libraries during bundle install. These DLLs must be available at runtime.
     # We copy them to embedded/bin (which is in PATH) before deleting msys64.
-    msys_ucrt64_bin = "#{install_dir}/embedded/msys64/ucrt64/bin"
     block "Copy MSYS2 runtime DLLs to embedded/bin" do
-      # Use the OpenSSL 3 pair that linked the Bundler gem, not PostgreSQL's older pair.
-      required_dlls = %w[
-        libcrypto-3-x64.dll
-        libssl-3-x64.dll
-        libxml2-2.dll
-        libiconv-2.dll
-        liblzma-5.dll
+      # Use MSYS2's own copies, not PostgreSQL's older bundled pair, for
+      # anything PostgreSQL also ships (libwinpthread/libzstd). libxslt/
+      # libexslt/libcharset are here because nokogiri links against
+      # system libxml2/libxslt (see ruby-windows-devkit.rb) rather than
+      # building its own.
+      copy_msys2_runtime_dlls.call(install_dir, %w[
+        libcrypto-*-x64.dll
+        libssl-*-x64.dll
+        libxml2-*.dll
+        libxslt-*.dll
+        libexslt-*.dll
+        libiconv-*.dll
+        libcharset-*.dll
+        liblzma-*.dll
         zlib1.dll
-        libintl-8.dll
-      ]
-      missing = []
-      required_dlls.each do |dll|
-        src = File.join(msys_ucrt64_bin, dll)
-        if File.exist?(src)
-          FileUtils.cp(src, "#{install_dir}/embedded/bin/#{dll}")
-        else
-          missing << src
-        end
-      end
-      raise "MSYS2 runtime DLLs not found:\n  #{missing.join("\n  ")}" if missing.any?
+        libintl-*.dll
+        libwinpthread-*.dll
+        libzstd.dll
+      ])
     end
 
     # Patch the pg gem's postgresql_lib_path.rb to disable add_dll_directory.
